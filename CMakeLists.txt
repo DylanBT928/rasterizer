@@ -13,7 +13,12 @@ find_path(STB_INCLUDEDIR stb_image.h HINTS $ENV{CPLUS_INCLUDE_PATH} REQUIRED)
 
 set(PROJECT_DIR "${CMAKE_BINARY_DIR}/${PROJECT_NAME}")
 
-add_executable(${PROJECT_NAME} src/main.cpp)
+add_executable(${PROJECT_NAME}
+    src/main.cpp
+    src/glfw_guard.cpp
+    src/rasterizer.cpp
+    src/window.cpp
+)
 set_target_properties(${PROJECT_NAME} PROPERTIES
     CXX_STANDARD 23
     CXX_STANDARD_REQUIRED ON
@@ -28,6 +33,7 @@ target_compile_options(${PROJECT_NAME} PRIVATE
     $<$<CXX_COMPILER_ID:GNU>:-Wall;-Werror;-Wextra;-Wpedantic>
 )
 target_compile_definitions(${PROJECT_NAME} PRIVATE
+    GLFW_INCLUDE_NONE
     VULKAN_HPP_DISPATCH_LOADER_DYNAMIC=1
     VULKAN_HPP_NO_STRUCT_CONSTRUCTORS=1
     VULKAN_HPP_HANDLE_ERROR_OUT_OF_DATE_AS_SUCCESS
