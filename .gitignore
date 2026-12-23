@@ -1,5 +1,4 @@
-build/
 .cache/
-*.DS_Store
-
-framebuffer.tga
+.direnv/
+build/
+.envrc

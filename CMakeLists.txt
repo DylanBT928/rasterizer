@@ -1,24 +1,62 @@
-cmake_minimum_required(VERSION 3.24)
-
-get_property(is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
-if(NOT is_multi_config AND NOT (CMAKE_BUILD_TYPE OR DEFINED ENV{CMAKE_BUILD_TYPE}))
-    set(CMAKE_BUILD_TYPE Release CACHE STRING "Release default")
-endif()
+cmake_minimum_required(VERSION 3.29)
 
 project(rasterizer LANGUAGES CXX)
-
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU|Intel")
-    add_compile_options(-Wall)
-endif()
+find_package(Vulkan REQUIRED)
+find_package(glfw3 REQUIRED)
+find_package(glm REQUIRED)
+find_package(tinyobjloader REQUIRED)
+find_program(SLANGC_EXECUTABLE slangc REQUIRED)
+find_path(STB_INCLUDEDIR stb_image.h HINTS $ENV{CPLUS_INCLUDE_PATH} REQUIRED)
 
-find_package(OpenMP COMPONENTS CXX)
+set(PROJECT_DIR "${CMAKE_BINARY_DIR}/${PROJECT_NAME}")
 
-file(GLOB SOURCES "src/*.cpp")
+add_executable(${PROJECT_NAME} src/main.cpp)
+set_target_properties(${PROJECT_NAME} PROPERTIES
+    CXX_STANDARD 23
+    CXX_STANDARD_REQUIRED ON
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_DIR}"
+)
 
-add_executable(rasterizer ${SOURCES})
-target_link_libraries(rasterizer PRIVATE $<$<BOOL:${OpenMP_CXX_FOUND}>:OpenMP::OpenMP_CXX>)
+target_include_directories(${PROJECT_NAME} PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${STB_INCLUDEDIR}"
+)
+target_compile_options(${PROJECT_NAME} PRIVATE
+    $<$<CXX_COMPILER_ID:GNU>:-Wall;-Werror;-Wextra;-Wpedantic>
+)
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+    VULKAN_HPP_DISPATCH_LOADER_DYNAMIC=1
+    VULKAN_HPP_NO_STRUCT_CONSTRUCTORS=1
+    VULKAN_HPP_HANDLE_ERROR_OUT_OF_DATE_AS_SUCCESS
+)
+target_link_libraries(${PROJECT_NAME} PRIVATE
+    Vulkan::Vulkan
+    glfw
+    glm::glm
+    tinyobjloader::tinyobjloader
+)
+
+# set(SHADER_TARGET "${PROJECT_NAME}Shader")
+# set(SHADERS_DIR "${PROJECT_DIR}/shaders")
+# set(SHADER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/shader.slang")
+# set(ENTRY_POINTS -entry vertMain -entry fragMain)
+#
+# add_custom_command(
+#     OUTPUT "${SHADERS_DIR}/slang.spv"
+#     COMMAND "${CMAKE_COMMAND}" -E make_directory "${SHADERS_DIR}"
+#     COMMAND "${SLANGC_EXECUTABLE}" "${SHADER_SOURCES}"
+#         -target spirv
+#         -profile spirv_1_4
+#         -emit-spirv-directly
+#         -fvk-use-entrypoint-name ${ENTRY_POINTS}
+#         -o "${SHADERS_DIR}/slang.spv"
+#     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+#     DEPENDS "${SHADER_SOURCES}"
+#     COMMENT "Compiling Slang Shaders"
+#     VERBATIM
+# )
+# add_custom_target(${SHADER_TARGET} DEPENDS "${SHADERS_DIR}/slang.spv")
+# add_dependencies(${PROJECT_NAME} ${SHADER_TARGET})
