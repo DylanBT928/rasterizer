@@ -11,13 +11,15 @@ static const float3 positions[8] = {
     float3(-0.5, -0.5, -0.5)
 };
 
-static const float3 faceColors[6] = {
-    float3(0.9, 0.2, 0.2),
-    float3(0.2, 0.7, 0.3),
-    float3(0.2, 0.4, 0.9),
-    float3(0.9, 0.5, 0.1),
-    float3(0.9, 0.8, 0.2),
-    float3(0.6, 0.3, 0.8)
+static const float3 cornerColors[8] = {
+    float3(1.0, 0.0, 0.0),
+    float3(0.0, 1.0, 0.0),
+    float3(0.0, 0.0, 1.0),
+    float3(1.0, 1.0, 1.0),
+    float3(0.0, 1.0, 1.0),
+    float3(1.0, 0.0, 1.0),
+    float3(1.0, 1.0, 0.0),
+    float3(0.0, 0.0, 0.0)
 };
 
 static const uint cornerIndices[36] = {
@@ -41,7 +43,7 @@ VertexOutput vertMain(uint vertexIndex : SV_VertexID)
     uint corner = cornerIndices[vertexIndex];
     VertexOutput output;
     output.position = worldToClip(positions[corner]);
-    output.color = faceColors[vertexIndex / 6];
+    output.color = cornerColors[corner];
     return output;
 }
 
