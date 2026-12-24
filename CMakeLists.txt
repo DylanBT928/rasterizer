@@ -45,24 +45,25 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     tinyobjloader::tinyobjloader
 )
 
-# set(SHADER_TARGET "${PROJECT_NAME}Shader")
-# set(SHADERS_DIR "${PROJECT_DIR}/shaders")
-# set(SHADER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/shader.slang")
-# set(ENTRY_POINTS -entry vertMain -entry fragMain)
-#
-# add_custom_command(
-#     OUTPUT "${SHADERS_DIR}/slang.spv"
-#     COMMAND "${CMAKE_COMMAND}" -E make_directory "${SHADERS_DIR}"
-#     COMMAND "${SLANGC_EXECUTABLE}" "${SHADER_SOURCES}"
-#         -target spirv
-#         -profile spirv_1_4
-#         -emit-spirv-directly
-#         -fvk-use-entrypoint-name ${ENTRY_POINTS}
-#         -o "${SHADERS_DIR}/slang.spv"
-#     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-#     DEPENDS "${SHADER_SOURCES}"
-#     COMMENT "Compiling Slang Shaders"
-#     VERBATIM
-# )
-# add_custom_target(${SHADER_TARGET} DEPENDS "${SHADERS_DIR}/slang.spv")
-# add_dependencies(${PROJECT_NAME} ${SHADER_TARGET})
+set(SHADERS_DIR "${PROJECT_DIR}/shaders")
+set(SHADER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/triangle.slang")
+set(SHADER_BINARY "${SHADERS_DIR}/triangle.spv")
+
+add_custom_command(
+    OUTPUT "${SHADER_BINARY}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${SHADERS_DIR}"
+    COMMAND "${SLANGC_EXECUTABLE}" "${SHADER_SOURCE}"
+        -target spirv
+        -profile spirv_1_4
+        -emit-spirv-directly
+        -fvk-use-entrypoint-name
+        -entry vertMain
+        -entry fragMain
+        -o "${SHADER_BINARY}"
+    DEPENDS "${SHADER_SOURCE}"
+    COMMENT "Compiling triangle shaders"
+    VERBATIM
+)
+add_custom_target(rasterizer_shaders DEPENDS "${SHADER_BINARY}")
+add_dependencies(${PROJECT_NAME} rasterizer_shaders)
+target_compile_definitions(${PROJECT_NAME} PRIVATE "RASTERIZER_SHADER_PATH=\"${SHADER_BINARY}\"")

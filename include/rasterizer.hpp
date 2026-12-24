@@ -44,6 +44,9 @@ class Rasterizer
     void createSwapchain();
     void createImageViews();
 
+    vk::raii::ShaderModule createShaderModule(const char* path) const;
+    void createGraphicsPipeline();
+
 #ifdef NDEBUG
     static constexpr bool enableValidationLayers{ false };
 #else
@@ -73,4 +76,7 @@ class Rasterizer
     vk::Extent2D swapchainExtent{};
     std::vector<vk::Image> swapchainImages{}; // owned by the swapchain
     std::vector<vk::raii::ImageView> swapchainImageViews{};
+
+    vk::raii::PipelineLayout pipelineLayout{ nullptr };
+    vk::raii::Pipeline graphicsPipeline{ nullptr };
 };

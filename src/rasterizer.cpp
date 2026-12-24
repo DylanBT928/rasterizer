@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <optional>
@@ -38,6 +40,7 @@ void Rasterizer::initVulkan()
     createLogicalDevice();
     createSwapchain();
     createImageViews();
+    createGraphicsPipeline();
 }
 
 void Rasterizer::createInstance()
@@ -405,4 +408,104 @@ void Rasterizer::createImageViews()
         };
         swapchainImageViews.emplace_back(device.createImageView(createInfo));
     }
+}
+
+vk::raii::ShaderModule Rasterizer::createShaderModule(const char* path) const
+{
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (file.is_open() == false)
+    {
+        throw std::runtime_error("failed to open shader: " + std::string(path));
+    }
+
+    constexpr auto wordSize{ static_cast<std::streamsize>(sizeof(std::uint32_t)) };
+    const auto byteCount{ static_cast<std::streamoff>(file.tellg()) };
+    if (byteCount <= 0 || byteCount % wordSize != 0 ||
+        byteCount > std::numeric_limits<std::streamsize>::max())
+    {
+        throw std::runtime_error("invalid SPIR-V file size: " + std::string(path));
+    }
+
+    // required by vulkan to store bytecode as aligned 32-bit words
+    std::vector<std::uint32_t> code(static_cast<std::size_t>(byteCount / wordSize));
+    file.seekg(0);
+    file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(byteCount));
+    if (file.fail())
+    {
+        throw std::runtime_error("failed to read shader: " + std::string(path));
+    }
+
+    const vk::ShaderModuleCreateInfo createInfo{
+        .codeSize = code.size() * sizeof(std::uint32_t),
+        .pCode = code.data()
+    };
+    return device.createShaderModule(createInfo);
+}
+
+void Rasterizer::createGraphicsPipeline()
+{
+    const auto shaderModule{ createShaderModule(RASTERIZER_SHADER_PATH) };
+    const std::array shaderStages{
+        vk::PipelineShaderStageCreateInfo{
+            .stage = vk::ShaderStageFlagBits::eVertex, .module = *shaderModule, .pName = "vertMain" },
+        vk::PipelineShaderStageCreateInfo{
+            .stage = vk::ShaderStageFlagBits::eFragment, .module = *shaderModule, .pName = "fragMain" }
+    };
+
+    // The vertex shader supplies the triangle's positions and colors.
+    constexpr vk::PipelineVertexInputStateCreateInfo vertexInput{};
+    constexpr vk::PipelineInputAssemblyStateCreateInfo inputAssembly{
+        .topology = vk::PrimitiveTopology::eTriangleList,
+        .primitiveRestartEnable = vk::False
+    };
+
+    constexpr std::array dynamicStates{ vk::DynamicState::eViewport, vk::DynamicState::eScissor };
+    const vk::PipelineDynamicStateCreateInfo dynamicState{
+        .dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size()),
+        .pDynamicStates = dynamicStates.data()
+    };
+    constexpr vk::PipelineViewportStateCreateInfo viewportState{ .viewportCount = 1, .scissorCount = 1 };
+
+    constexpr vk::PipelineRasterizationStateCreateInfo rasterization{
+        .depthClampEnable = vk::False,
+        .rasterizerDiscardEnable = vk::False,
+        .polygonMode = vk::PolygonMode::eFill,
+        .cullMode = vk::CullModeFlagBits::eBack,
+        .frontFace = vk::FrontFace::eClockwise,
+        .depthBiasEnable = vk::False,
+        .lineWidth = 1.0f
+    };
+    constexpr vk::PipelineMultisampleStateCreateInfo multisampling{
+        .rasterizationSamples = vk::SampleCountFlagBits::e1,
+        .sampleShadingEnable = vk::False
+    };
+    constexpr vk::PipelineColorBlendAttachmentState colorAttachment{
+        .blendEnable = vk::False,
+        .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                          vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
+    };
+    const vk::PipelineColorBlendStateCreateInfo colorBlending{
+        .logicOpEnable = vk::False,
+        .attachmentCount = 1,
+        .pAttachments = &colorAttachment
+    };
+
+    pipelineLayout = device.createPipelineLayout(vk::PipelineLayoutCreateInfo{});
+
+    const vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> pipelineInfo{
+        { .stageCount = static_cast<std::uint32_t>(shaderStages.size()),
+          .pStages = shaderStages.data(),
+          .pVertexInputState = &vertexInput,
+          .pInputAssemblyState = &inputAssembly,
+          .pViewportState = &viewportState,
+          .pRasterizationState = &rasterization,
+          .pMultisampleState = &multisampling,
+          .pColorBlendState = &colorBlending,
+          .pDynamicState = &dynamicState,
+          .layout = *pipelineLayout,
+          .renderPass = nullptr },
+        { .colorAttachmentCount = 1, .pColorAttachmentFormats = &swapchainImageFormat }
+    };
+
+    graphicsPipeline = device.createGraphicsPipeline(nullptr, pipelineInfo.get<vk::GraphicsPipelineCreateInfo>());
 }
