@@ -40,6 +40,10 @@ Debug builds require `VK_LAYER_KHRONOS_validation` and print Vulkan warnings and
 
 ![square](assets/progress/02%29%20square.png)
 
+3. cube
+
+![cube](assets/progress/3%29%20cube.png)
+
 </details>
 
 
