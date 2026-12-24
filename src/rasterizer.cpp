@@ -15,6 +15,7 @@
 #include <print>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 Rasterizer::Rasterizer()
@@ -25,10 +26,24 @@ Rasterizer::Rasterizer()
 
 void Rasterizer::run()
 {
-    while (window.shouldClose() == false)
+    try
     {
-        Window::pollEvents();
+        while (window.shouldClose() == false)
+        {
+            Window::pollEvents();
+            if (window.shouldClose() == false)
+            {
+                drawFrame();
+            }
+        }
     }
+    catch (...)
+    {
+        device.waitIdle();
+        throw;
+    }
+
+    device.waitIdle();
 }
 
 void Rasterizer::initVulkan()
@@ -41,6 +56,7 @@ void Rasterizer::initVulkan()
     createSwapchain();
     createImageViews();
     createGraphicsPipeline();
+    createFrameResources();
 }
 
 void Rasterizer::createInstance()
@@ -252,8 +268,9 @@ bool Rasterizer::isPhysicalDeviceSuitable(const vk::raii::PhysicalDevice& pd)
     auto features{ pd.template getFeatures2<vk::PhysicalDeviceFeatures2,
                                             vk::PhysicalDeviceVulkan11Features,
                                             vk::PhysicalDeviceVulkan13Features>() };
-    bool supportsRequiredFeatures{ features.template get<vk::PhysicalDeviceVulkan11Features>().shaderDrawParameters &&
-                                   features.template get<vk::PhysicalDeviceVulkan13Features>().dynamicRendering };
+    const auto& features13{ features.get<vk::PhysicalDeviceVulkan13Features>() };
+    bool supportsRequiredFeatures{ features.get<vk::PhysicalDeviceVulkan11Features>().shaderDrawParameters &&
+                                   features13.synchronization2 && features13.dynamicRendering };
 
     return supportsRequiredFeatures;
 }
@@ -281,6 +298,7 @@ void Rasterizer::createLogicalDevice()
     {
         throw std::runtime_error("could not find a queue that supports both graphics and presentation");
     }
+    graphicsQueueFamily = *queueIndex;
 
     // create structure chain for features
     vk::StructureChain<vk::PhysicalDeviceFeatures2,
@@ -290,8 +308,8 @@ void Rasterizer::createLogicalDevice()
         featureChain{
             {},                               // vk::PhysicalDeviceFeatures2 (empty for now)
             { .shaderDrawParameters = true }, // enable shader draw parameters from vulkan 1.1
-            { .dynamicRendering = true },     // enable dynamic rendering from vulkan 1.3
-            { .extendedDynamicState = true }  // enable extended dynamic state
+            { .synchronization2 = true, .dynamicRendering = true },
+            { .extendedDynamicState = true } // enable extended dynamic state
         };
 
     // assign priority to influence the scheduling of command buffer execution
@@ -299,7 +317,7 @@ void Rasterizer::createLogicalDevice()
 
     // specify the number of queues we want for a single queue family
     vk::DeviceQueueCreateInfo deviceQueueCreateInfo{
-        .queueFamilyIndex = *queueIndex,
+        .queueFamilyIndex = graphicsQueueFamily,
         .queueCount = 1,
         .pQueuePriorities = &queuePriority
     };
@@ -313,7 +331,7 @@ void Rasterizer::createLogicalDevice()
     };
 
     device = vk::raii::Device(physicalDevice, deviceCreateInfo);
-    graphicsQueue = vk::raii::Queue(device, *queueIndex, 0);
+    graphicsQueue = vk::raii::Queue(device, graphicsQueueFamily, 0);
 }
 
 void Rasterizer::createSwapchain()
@@ -384,7 +402,8 @@ void Rasterizer::createSwapchain()
         .preTransform = capabilities.currentTransform,
         .compositeAlpha = *compositeAlpha,
         .presentMode = presentMode,
-        .clipped = vk::True
+        .clipped = vk::True,
+        .oldSwapchain = *swapchain
     };
 
     swapchain = device.createSwapchainKHR(createInfo);
@@ -407,6 +426,38 @@ void Rasterizer::createImageViews()
                                   .layerCount = 1 }
         };
         swapchainImageViews.emplace_back(device.createImageView(createInfo));
+    }
+}
+
+void Rasterizer::recreateSwapchain()
+{
+    int framebufferWidth{};
+    int framebufferHeight{};
+    glfwGetFramebufferSize(window.nativeHandle(), &framebufferWidth, &framebufferHeight);
+    while ((framebufferWidth == 0 || framebufferHeight == 0) && window.shouldClose() == false)
+    {
+        glfwWaitEvents();
+        glfwGetFramebufferSize(window.nativeHandle(), &framebufferWidth, &framebufferHeight);
+    }
+
+    if (window.shouldClose())
+    {
+        return;
+    }
+
+    device.waitIdle();
+    renderFinished.clear();
+    swapchainImageViews.clear();
+
+    const auto oldFormat{ swapchainImageFormat };
+
+    createSwapchain();
+    createImageViews();
+    createPresentSemaphores();
+    if (swapchainImageFormat != oldFormat)
+    {
+        graphicsPipeline.clear();
+        createGraphicsPipeline();
     }
 }
 
@@ -508,4 +559,168 @@ void Rasterizer::createGraphicsPipeline()
     };
 
     graphicsPipeline = device.createGraphicsPipeline(nullptr, pipelineInfo.get<vk::GraphicsPipelineCreateInfo>());
+}
+
+void Rasterizer::createFrameResources()
+{
+    const vk::CommandPoolCreateInfo poolInfo{
+        .flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
+        .queueFamilyIndex = graphicsQueueFamily
+    };
+    commandPool = device.createCommandPool(poolInfo);
+
+    const vk::CommandBufferAllocateInfo allocateInfo{
+        .commandPool = *commandPool,
+        .level = vk::CommandBufferLevel::ePrimary,
+        .commandBufferCount = maxFramesInFlight
+    };
+    auto buffers{ device.allocateCommandBuffers(allocateInfo) };
+    for (std::size_t i{}; i < frames.size(); ++i)
+    {
+        frames[i].commandBuffer = std::move(buffers[i]);
+        frames[i].imageAvailable = device.createSemaphore(vk::SemaphoreCreateInfo{});
+        frames[i].fence = device.createFence(vk::FenceCreateInfo{ .flags = vk::FenceCreateFlagBits::eSignaled });
+    }
+    createPresentSemaphores();
+}
+
+void Rasterizer::createPresentSemaphores()
+{
+    // waiting on image acquisition ensures presentation has consumed that image's previous signal
+    renderFinished.reserve(swapchainImages.size());
+    for (std::size_t i{}; i < swapchainImages.size(); ++i)
+    {
+        renderFinished.emplace_back(device.createSemaphore(vk::SemaphoreCreateInfo{}));
+    }
+}
+
+void Rasterizer::drawFrame()
+{
+    constexpr auto timeout{ std::numeric_limits<std::uint64_t>::max() };
+    const auto& frame{ frames[currentFrame] };
+    if (device.waitForFences(*frame.fence, vk::True, timeout) != vk::Result::eSuccess)
+    {
+        throw std::runtime_error("failed to wait for the previous frame");
+    }
+
+    const auto [acquireResult, imageIndex]{ swapchain.acquireNextImage(timeout, *frame.imageAvailable) };
+    if (acquireResult == vk::Result::eErrorOutOfDateKHR)
+    {
+        recreateSwapchain();
+        return;
+    }
+    if (acquireResult != vk::Result::eSuccess && acquireResult != vk::Result::eSuboptimalKHR)
+    {
+        throw std::runtime_error("failed to acquire a swapchain image: " + vk::to_string(acquireResult));
+    }
+
+    frame.commandBuffer.reset();
+    recordCommandBuffer(frame.commandBuffer, imageIndex);
+    device.resetFences(*frame.fence);
+
+    const vk::SemaphoreSubmitInfo waitInfo{
+        .semaphore = *frame.imageAvailable,
+        .stageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput
+    };
+    const vk::SemaphoreSubmitInfo signalInfo{
+        .semaphore = *renderFinished[imageIndex],
+        .stageMask = vk::PipelineStageFlagBits2::eAllCommands
+    };
+    const vk::CommandBufferSubmitInfo bufferInfo{ .commandBuffer = *frame.commandBuffer };
+    const vk::SubmitInfo2 submitInfo{
+        .waitSemaphoreInfoCount = 1,
+        .pWaitSemaphoreInfos = &waitInfo,
+        .commandBufferInfoCount = 1,
+        .pCommandBufferInfos = &bufferInfo,
+        .signalSemaphoreInfoCount = 1,
+        .pSignalSemaphoreInfos = &signalInfo
+    };
+    graphicsQueue.submit2(submitInfo, *frame.fence);
+
+    const vk::PresentInfoKHR presentInfo{
+        .waitSemaphoreCount = 1,
+        .pWaitSemaphores = &*renderFinished[imageIndex],
+        .swapchainCount = 1,
+        .pSwapchains = &*swapchain,
+        .pImageIndices = &imageIndex
+    };
+    const auto presentResult{ graphicsQueue.presentKHR(presentInfo) };
+    if (presentResult == vk::Result::eErrorOutOfDateKHR || presentResult == vk::Result::eSuboptimalKHR ||
+        acquireResult == vk::Result::eSuboptimalKHR)
+    {
+        recreateSwapchain();
+    }
+    currentFrame = (currentFrame + 1) % maxFramesInFlight;
+}
+
+void Rasterizer::recordCommandBuffer(const vk::raii::CommandBuffer& commandBuffer, std::uint32_t imageIndex) const
+{
+    commandBuffer.begin(vk::CommandBufferBeginInfo{ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
+
+    const auto image{ swapchainImages[imageIndex] };
+    constexpr vk::ImageSubresourceRange colorRange{
+        .aspectMask = vk::ImageAspectFlagBits::eColor,
+        .levelCount = 1,
+        .layerCount = 1
+    };
+
+    // frame clears the whole image so its previous contents can be discarded
+    transitionSwapchainImage(commandBuffer, vk::ImageMemoryBarrier2{
+        .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+        .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+        .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
+        .oldLayout = vk::ImageLayout::eUndefined,
+        .newLayout = vk::ImageLayout::eColorAttachmentOptimal,
+        .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
+        .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
+        .image = image,
+        .subresourceRange = colorRange });
+
+    const vk::RenderingAttachmentInfo colorAttachment{
+        .imageView = *swapchainImageViews[imageIndex],
+        .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+        .loadOp = vk::AttachmentLoadOp::eClear,
+        .storeOp = vk::AttachmentStoreOp::eStore,
+        .clearValue = vk::ClearValue{ vk::ClearColorValue{ std::array{ 0.0f, 0.0f, 0.0f, 1.0f } } }
+    };
+    const vk::Rect2D renderArea{ .extent = swapchainExtent };
+    const vk::RenderingInfo renderingInfo{
+        .renderArea = renderArea,
+        .layerCount = 1,
+        .colorAttachmentCount = 1,
+        .pColorAttachments = &colorAttachment
+    };
+    commandBuffer.beginRendering(renderingInfo);
+    commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *graphicsPipeline);
+    const vk::Viewport viewport{
+        .width = static_cast<float>(swapchainExtent.width),
+        .height = static_cast<float>(swapchainExtent.height),
+        .minDepth = 0.0f,
+        .maxDepth = 1.0f
+    };
+    commandBuffer.setViewport(0, viewport);
+    commandBuffer.setScissor(0, renderArea);
+    commandBuffer.draw(3, 1, 0, 0);
+    commandBuffer.endRendering();
+
+    transitionSwapchainImage(commandBuffer, vk::ImageMemoryBarrier2{
+        .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+        .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
+        .oldLayout = vk::ImageLayout::eColorAttachmentOptimal,
+        .newLayout = vk::ImageLayout::ePresentSrcKHR,
+        .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
+        .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
+        .image = image,
+        .subresourceRange = colorRange });
+    commandBuffer.end();
+}
+
+void Rasterizer::transitionSwapchainImage(const vk::raii::CommandBuffer& commandBuffer,
+                                         const vk::ImageMemoryBarrier2& barrier)
+{
+    const vk::DependencyInfo dependencyInfo{
+        .imageMemoryBarrierCount = 1,
+        .pImageMemoryBarriers = &barrier
+    };
+    commandBuffer.pipelineBarrier2(dependencyInfo);
 }
