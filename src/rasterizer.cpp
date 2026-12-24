@@ -27,12 +27,13 @@
 Rasterizer::Rasterizer()
 {
     initVulkan();
-    std::print("hello rasterizer\n");
 }
 
 void Rasterizer::run()
 {
     auto previousTime{ std::chrono::steady_clock::now() };
+    auto fpsSampleStart{ previousTime };
+    std::uint64_t framesPresented{};
     try
     {
         while (window.shouldClose() == false)
@@ -44,7 +45,19 @@ void Rasterizer::run()
                 const auto elapsed{ std::chrono::duration<float>(now - previousTime).count() };
                 previousTime = now;
                 updateCamera(std::min(elapsed, 0.05f));
-                drawFrame();
+                if (drawFrame())
+                {
+                    ++framesPresented;
+                }
+
+                const auto sampleEnd{ std::chrono::steady_clock::now() };
+                const auto sampleSeconds{ std::chrono::duration<double>(sampleEnd - fpsSampleStart).count() };
+                if (sampleSeconds >= 1.0)
+                {
+                    std::println("fps: {:.1f}", static_cast<double>(framesPresented) / sampleSeconds);
+                    fpsSampleStart = sampleEnd;
+                    framesPresented = 0;
+                }
             }
         }
     }
@@ -640,7 +653,7 @@ void Rasterizer::createPresentSemaphores()
     }
 }
 
-void Rasterizer::drawFrame()
+bool Rasterizer::drawFrame()
 {
     constexpr auto timeout{ std::numeric_limits<std::uint64_t>::max() };
     const auto& frame{ frames[currentFrame] };
@@ -653,7 +666,7 @@ void Rasterizer::drawFrame()
     if (acquireResult == vk::Result::eErrorOutOfDateKHR)
     {
         recreateSwapchain();
-        return;
+        return false;
     }
     if (acquireResult != vk::Result::eSuccess && acquireResult != vk::Result::eSuboptimalKHR)
     {
@@ -697,6 +710,7 @@ void Rasterizer::drawFrame()
         recreateSwapchain();
     }
     currentFrame = (currentFrame + 1) % maxFramesInFlight;
+    return presentResult == vk::Result::eSuccess || presentResult == vk::Result::eSuboptimalKHR;
 }
 
 void Rasterizer::recordCommandBuffer(const vk::raii::CommandBuffer& commandBuffer, std::uint32_t imageIndex) const

@@ -53,7 +53,7 @@ class Rasterizer
     void createFrameResources();
     void createPresentSemaphores();
     void updateCamera(float deltaSeconds);
-    void drawFrame();
+    bool drawFrame();
     void recordCommandBuffer(const vk::raii::CommandBuffer& commandBuffer, std::uint32_t imageIndex) const;
     static void transitionSwapchainImage(const vk::raii::CommandBuffer& commandBuffer,
                                          const vk::ImageMemoryBarrier2& barrier);
