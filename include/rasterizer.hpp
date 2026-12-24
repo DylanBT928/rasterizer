@@ -38,6 +38,13 @@ class Rasterizer
         glm::vec3 color;
     };
 
+    struct MeshRange
+    {
+        std::uint32_t firstIndex{};
+        std::uint32_t indexCount{};
+        std::optional<vk::FrontFace> frontFace{};
+    };
+
     struct AllocatedBuffer
     {
         vk::raii::DeviceMemory memory{ nullptr };
@@ -92,7 +99,7 @@ class Rasterizer
                                           vk::MemoryPropertyFlags properties) const;
     AllocatedBuffer createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage,
                                  vk::MemoryPropertyFlags properties) const;
-    void appendModel(const char* path, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices) const;
+    MeshRange appendModel(const char* path, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices) const;
     void createMeshBuffers(std::span<char* const> modelPaths);
     void createFrameResources();
     void createCameraDescriptors();
@@ -147,6 +154,7 @@ class Rasterizer
 
     AllocatedBuffer vertexBuffer{};
     AllocatedBuffer indexBuffer{};
+    std::vector<MeshRange> meshes{};
     std::uint32_t meshIndexCount{};
     std::uint32_t wireframeIndexCount{};
 

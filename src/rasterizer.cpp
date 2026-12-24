@@ -651,7 +651,8 @@ void Rasterizer::createGraphicsPipelines()
         .primitiveRestartEnable = vk::False
     };
 
-    constexpr std::array dynamicStates{ vk::DynamicState::eViewport, vk::DynamicState::eScissor };
+    constexpr std::array dynamicStates{ vk::DynamicState::eViewport, vk::DynamicState::eScissor,
+                                        vk::DynamicState::eCullMode, vk::DynamicState::eFrontFace };
     const vk::PipelineDynamicStateCreateInfo dynamicState{
         .dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size()),
         .pDynamicStates = dynamicStates.data()
@@ -738,7 +739,8 @@ Rasterizer::AllocatedBuffer Rasterizer::createBuffer(vk::DeviceSize size, vk::Bu
     return allocation;
 }
 
-void Rasterizer::appendModel(const char* path, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices) const
+Rasterizer::MeshRange Rasterizer::appendModel(const char* path, std::vector<Vertex>& vertices,
+                                             std::vector<std::uint32_t>& indices) const
 {
     tinyobj::attrib_t attributes{};
     std::vector<tinyobj::shape_t> shapes{};
@@ -819,6 +821,27 @@ void Rasterizer::appendModel(const char* path, std::vector<Vertex>& vertices, st
     {
         throw std::runtime_error(std::format("OBJ '{}' has no faces", path));
     }
+
+    // signed volume identifies the global winding of a consistently oriented shell
+    // near-zero volume (like a flat model) has no reliable orientation so keep it two-sided
+    double signedVolume{};
+    double absoluteVolume{};
+    for (std::size_t i{ firstIndex }; i < indices.size(); i += 3)
+    {
+        const glm::dvec3 a{ vertices[indices[i]].position };
+        const glm::dvec3 b{ vertices[indices[i + 1]].position };
+        const glm::dvec3 c{ vertices[indices[i + 2]].position };
+        const double volume{ glm::dot(a, glm::cross(b, c)) };
+        signedVolume += volume;
+        absoluteVolume += std::abs(volume);
+    }
+    std::optional<vk::FrontFace> frontFace{};
+    if (absoluteVolume > 0.0 && std::abs(signedVolume) > absoluteVolume * 1e-6)
+    {
+        frontFace = signedVolume > 0.0 ? vk::FrontFace::eCounterClockwise : vk::FrontFace::eClockwise;
+    }
+    return { static_cast<std::uint32_t>(firstIndex),
+             static_cast<std::uint32_t>(indices.size() - firstIndex), frontFace };
 }
 
 void Rasterizer::createMeshBuffers(std::span<char* const> modelPaths)
@@ -827,7 +850,7 @@ void Rasterizer::createMeshBuffers(std::span<char* const> modelPaths)
     std::vector<std::uint32_t> indices{};
     for (const auto* path : modelPaths)
     {
-        appendModel(path, vertices, indices);
+        meshes.push_back(appendModel(path, vertices, indices));
     }
     if (indices.size() > std::numeric_limits<std::uint32_t>::max() / 3)
     {
@@ -1111,8 +1134,21 @@ void Rasterizer::recordCommandBuffer(const FrameResources& frame, std::uint32_t 
     commandBuffer.bindVertexBuffers(0, *vertexBuffer.buffer, vertexOffset);
     commandBuffer.bindIndexBuffer(*indexBuffer.buffer, 0, vk::IndexType::eUint32);
     commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 0, *frame.cameraDescriptor, {});
-    commandBuffer.drawIndexed(wireframe ? wireframeIndexCount : meshIndexCount, 1,
-                              wireframe ? meshIndexCount : 0, 0, 0);
+    if (wireframe)
+    {
+        commandBuffer.setCullMode(vk::CullModeFlagBits::eNone);
+        commandBuffer.setFrontFace(vk::FrontFace::eCounterClockwise);
+        commandBuffer.drawIndexed(wireframeIndexCount, 1, meshIndexCount, 0, 0);
+    }
+    else
+    {
+        for (const auto& mesh : meshes)
+        {
+            commandBuffer.setCullMode(mesh.frontFace ? vk::CullModeFlagBits::eBack : vk::CullModeFlagBits::eNone);
+            commandBuffer.setFrontFace(mesh.frontFace.value_or(vk::FrontFace::eCounterClockwise));
+            commandBuffer.drawIndexed(mesh.indexCount, 1, mesh.firstIndex, 0, 0);
+        }
+    }
     commandBuffer.endRendering();
 
     transitionImage(commandBuffer, vk::ImageMemoryBarrier2{
