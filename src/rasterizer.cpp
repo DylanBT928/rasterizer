@@ -109,8 +109,11 @@ void Rasterizer::initVulkan()
     createSwapchain();
     createImageViews();
     window.consumeFramebufferResize();
+    createPipelineLayout();
     createGraphicsPipeline();
     createFrameResources();
+    createCubeBuffers();
+    createCameraDescriptors();
 }
 
 void Rasterizer::createInstance()
@@ -548,6 +551,24 @@ vk::raii::ShaderModule Rasterizer::createShaderModule(const char* path) const
     return device.createShaderModule(createInfo);
 }
 
+void Rasterizer::createPipelineLayout()
+{
+    constexpr vk::DescriptorSetLayoutBinding cameraBinding{
+        .binding = 0,
+        .descriptorType = vk::DescriptorType::eUniformBuffer,
+        .descriptorCount = 1,
+        .stageFlags = vk::ShaderStageFlagBits::eVertex
+    };
+    cameraDescriptorLayout = device.createDescriptorSetLayout({
+        .bindingCount = 1,
+        .pBindings = &cameraBinding
+    });
+    pipelineLayout = device.createPipelineLayout({
+        .setLayoutCount = 1,
+        .pSetLayouts = &*cameraDescriptorLayout
+    });
+}
+
 void Rasterizer::createGraphicsPipeline()
 {
     const auto shaderModule{ createShaderModule(RASTERIZER_SHADER_PATH) };
@@ -558,7 +579,23 @@ void Rasterizer::createGraphicsPipeline()
             .stage = vk::ShaderStageFlagBits::eFragment, .module = *shaderModule, .pName = "fragMain" }
     };
 
-    constexpr vk::PipelineVertexInputStateCreateInfo vertexInput{};
+    constexpr vk::VertexInputBindingDescription vertexBinding{
+        .binding = 0, .stride = sizeof(Vertex), .inputRate = vk::VertexInputRate::eVertex
+    };
+    constexpr std::array vertexAttributes{
+        vk::VertexInputAttributeDescription{
+            .location = 0, .binding = 0, .format = vk::Format::eR32G32B32Sfloat, .offset = offsetof(Vertex, position)
+        },
+        vk::VertexInputAttributeDescription{
+            .location = 1, .binding = 0, .format = vk::Format::eR32G32B32Sfloat, .offset = offsetof(Vertex, color)
+        }
+    };
+    const vk::PipelineVertexInputStateCreateInfo vertexInput{
+        .vertexBindingDescriptionCount = 1,
+        .pVertexBindingDescriptions = &vertexBinding,
+        .vertexAttributeDescriptionCount = static_cast<std::uint32_t>(vertexAttributes.size()),
+        .pVertexAttributeDescriptions = vertexAttributes.data()
+    };
     constexpr vk::PipelineInputAssemblyStateCreateInfo inputAssembly{
         .topology = vk::PrimitiveTopology::eTriangleList,
         .primitiveRestartEnable = vk::False
@@ -595,16 +632,6 @@ void Rasterizer::createGraphicsPipeline()
         .pAttachments = &colorAttachment
     };
 
-    constexpr vk::PushConstantRange cameraRange{
-        .stageFlags = vk::ShaderStageFlagBits::eVertex,
-        .size = sizeof(glm::mat4)
-    };
-    const vk::PipelineLayoutCreateInfo layoutInfo{
-        .pushConstantRangeCount = 1,
-        .pPushConstantRanges = &cameraRange
-    };
-    pipelineLayout = device.createPipelineLayout(layoutInfo);
-
     const vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> pipelineInfo{
         { .stageCount = static_cast<std::uint32_t>(shaderStages.size()),
           .pStages = shaderStages.data(),
@@ -621,6 +648,84 @@ void Rasterizer::createGraphicsPipeline()
     };
 
     graphicsPipeline = device.createGraphicsPipeline(nullptr, pipelineInfo.get<vk::GraphicsPipelineCreateInfo>());
+}
+
+Rasterizer::AllocatedBuffer Rasterizer::createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage,
+                                                     vk::MemoryPropertyFlags properties) const
+{
+    AllocatedBuffer allocation{};
+    allocation.buffer = device.createBuffer({ .size = size, .usage = usage, .sharingMode = vk::SharingMode::eExclusive });
+    const auto requirements{ allocation.buffer.getMemoryRequirements() };
+    const auto memoryProperties{ physicalDevice.getMemoryProperties() };
+    for (std::uint32_t i{}; i < memoryProperties.memoryTypeCount; ++i)
+    {
+        if ((requirements.memoryTypeBits & (1u << i)) != 0 &&
+            (memoryProperties.memoryTypes[i].propertyFlags & properties) == properties)
+        {
+            allocation.memory = device.allocateMemory({ .allocationSize = requirements.size, .memoryTypeIndex = i });
+            allocation.buffer.bindMemory(*allocation.memory, 0);
+            return allocation;
+        }
+    }
+    throw std::runtime_error("failed to find compatible buffer memory");
+}
+
+void Rasterizer::createCubeBuffers()
+{
+    constexpr std::array<Vertex, 8> vertices{{
+        { { -0.5f,  0.5f,  0.5f }, { 1.0f, 0.0f, 0.0f } },
+        { {  0.5f,  0.5f,  0.5f }, { 0.0f, 1.0f, 0.0f } },
+        { {  0.5f, -0.5f,  0.5f }, { 0.0f, 0.0f, 1.0f } },
+        { { -0.5f, -0.5f,  0.5f }, { 1.0f, 1.0f, 1.0f } },
+        { { -0.5f,  0.5f, -0.5f }, { 0.0f, 1.0f, 1.0f } },
+        { {  0.5f,  0.5f, -0.5f }, { 1.0f, 0.0f, 1.0f } },
+        { {  0.5f, -0.5f, -0.5f }, { 1.0f, 1.0f, 0.0f } },
+        { { -0.5f, -0.5f, -0.5f }, { 0.0f, 0.0f, 0.0f } }
+    }};
+    constexpr std::array<std::uint16_t, 36> indices{
+        0, 1, 2, 0, 2, 3, // front
+        1, 5, 6, 1, 6, 2, // right
+        5, 4, 7, 5, 7, 6, // back
+        4, 0, 3, 4, 3, 7, // left
+        4, 5, 1, 4, 1, 0, // top
+        3, 2, 6, 3, 6, 7  // bottom
+    };
+    constexpr auto vertexBytes{ vertices.size() * sizeof(Vertex) };
+    constexpr auto indexBytes{ indices.size() * sizeof(indices[0]) };
+    cubeIndexCount = static_cast<std::uint32_t>(indices.size());
+
+    const auto staging{ createBuffer(vertexBytes + indexBytes, vk::BufferUsageFlagBits::eTransferSrc,
+                                    vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent) };
+    auto* data{ static_cast<std::byte*>(staging.memory.mapMemory(0, vertexBytes + indexBytes)) };
+    std::memcpy(data, vertices.data(), vertexBytes);
+    std::memcpy(data + vertexBytes, indices.data(), indexBytes);
+    staging.memory.unmapMemory();
+
+    vertexBuffer = createBuffer(vertexBytes, vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eVertexBuffer,
+                                vk::MemoryPropertyFlagBits::eDeviceLocal);
+    indexBuffer = createBuffer(indexBytes, vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eIndexBuffer,
+                               vk::MemoryPropertyFlagBits::eDeviceLocal);
+
+    const auto commands{ device.allocateCommandBuffers({
+        .commandPool = *commandPool, .level = vk::CommandBufferLevel::ePrimary, .commandBufferCount = 1
+    }) };
+    const auto& upload{ commands.front() };
+    upload.begin({ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
+    upload.copyBuffer(*staging.buffer, *vertexBuffer.buffer, vk::BufferCopy{ .size = vertexBytes });
+    upload.copyBuffer(*staging.buffer, *indexBuffer.buffer, vk::BufferCopy{ .srcOffset = vertexBytes, .size = indexBytes });
+
+    constexpr vk::MemoryBarrier2 inputBarrier{
+        .srcStageMask = vk::PipelineStageFlagBits2::eCopy,
+        .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eVertexInput,
+        .dstAccessMask = vk::AccessFlagBits2::eVertexAttributeRead | vk::AccessFlagBits2::eIndexRead
+    };
+    upload.pipelineBarrier2({ .memoryBarrierCount = 1, .pMemoryBarriers = &inputBarrier });
+    upload.end();
+
+    const vk::CommandBufferSubmitInfo commandInfo{ .commandBuffer = *upload };
+    graphicsQueue.submit2(vk::SubmitInfo2{ .commandBufferInfoCount = 1, .pCommandBufferInfos = &commandInfo });
+    graphicsQueue.waitIdle(); // The staging buffer is only needed during this upload.
 }
 
 void Rasterizer::createFrameResources()
@@ -644,6 +749,61 @@ void Rasterizer::createFrameResources()
         frames[i].fence = device.createFence(vk::FenceCreateInfo{ .flags = vk::FenceCreateFlagBits::eSignaled });
     }
     createPresentSemaphores();
+}
+
+void Rasterizer::createCameraDescriptors()
+{
+    constexpr vk::DescriptorPoolSize poolSize{
+        .type = vk::DescriptorType::eUniformBuffer, .descriptorCount = maxFramesInFlight
+    };
+    cameraDescriptorPool = device.createDescriptorPool({
+        .flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
+        .maxSets = maxFramesInFlight,
+        .poolSizeCount = 1,
+        .pPoolSizes = &poolSize
+    });
+    std::array<vk::DescriptorSetLayout, maxFramesInFlight> layouts{};
+    layouts.fill(*cameraDescriptorLayout);
+    auto sets{ device.allocateDescriptorSets({
+        .descriptorPool = *cameraDescriptorPool, .descriptorSetCount = maxFramesInFlight, .pSetLayouts = layouts.data()
+    }) };
+
+    for (std::size_t i{}; i < frames.size(); ++i)
+    {
+        auto& frame{ frames[i] };
+        frame.cameraUniform = createBuffer(sizeof(glm::mat4), vk::BufferUsageFlagBits::eUniformBuffer,
+                                          vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+        frame.cameraDescriptor = std::move(sets[i]);
+        const vk::DescriptorBufferInfo bufferInfo{ .buffer = *frame.cameraUniform.buffer, .range = sizeof(glm::mat4) };
+        const vk::WriteDescriptorSet write{
+            .dstSet = *frame.cameraDescriptor,
+            .dstBinding = 0,
+            .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eUniformBuffer,
+            .pBufferInfo = &bufferInfo
+        };
+        device.updateDescriptorSets(write, {});
+    }
+}
+
+void Rasterizer::updateCameraUniform(const AllocatedBuffer& uniform) const
+{
+    static_assert(sizeof(glm::mat4) == 16 * sizeof(float));
+    const glm::vec3 lookDirection{
+        std::sin(cameraYaw) * std::cos(cameraPitch),
+        std::sin(cameraPitch),
+        -std::cos(cameraYaw) * std::cos(cameraPitch)
+    };
+    const auto view{ glm::lookAtRH(cameraPosition, cameraPosition + lookDirection, { 0.0f, 1.0f, 0.0f }) };
+    const auto aspect{ static_cast<float>(swapchainExtent.width) / static_cast<float>(swapchainExtent.height) };
+    auto projection{ glm::perspectiveRH_ZO(glm::radians(60.0f), aspect, 0.1f, 100.0f) };
+    projection[1][1] *= -1.0f; // Vulkan's framebuffer Y points down.
+    const auto viewProjection{ projection * view };
+
+    // The frame fence has signaled, so the GPU is no longer reading this buffer.
+    auto* data{ uniform.memory.mapMemory(0, sizeof(viewProjection)) };
+    std::memcpy(data, &viewProjection[0][0], sizeof(viewProjection));
+    uniform.memory.unmapMemory();
 }
 
 void Rasterizer::createPresentSemaphores()
@@ -682,8 +842,9 @@ bool Rasterizer::drawFrame()
         throw std::runtime_error("failed to acquire a swapchain image: " + vk::to_string(acquireResult));
     }
 
+    updateCameraUniform(frame.cameraUniform);
     frame.commandBuffer.reset();
-    recordCommandBuffer(frame.commandBuffer, imageIndex);
+    recordCommandBuffer(frame, imageIndex);
     device.resetFences(*frame.fence);
 
     const vk::SemaphoreSubmitInfo waitInfo{
@@ -722,8 +883,9 @@ bool Rasterizer::drawFrame()
     return presentResult == vk::Result::eSuccess || presentResult == vk::Result::eSuboptimalKHR;
 }
 
-void Rasterizer::recordCommandBuffer(const vk::raii::CommandBuffer& commandBuffer, std::uint32_t imageIndex) const
+void Rasterizer::recordCommandBuffer(const FrameResources& frame, std::uint32_t imageIndex) const
 {
+    const auto& commandBuffer{ frame.commandBuffer };
     commandBuffer.begin(vk::CommandBufferBeginInfo{ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
 
     const auto image{ swapchainImages[imageIndex] };
@@ -770,17 +932,11 @@ void Rasterizer::recordCommandBuffer(const vk::raii::CommandBuffer& commandBuffe
     commandBuffer.setViewport(0, viewport);
     commandBuffer.setScissor(0, renderArea);
 
-    const glm::vec3 lookDirection{
-        std::sin(cameraYaw) * std::cos(cameraPitch),
-        std::sin(cameraPitch),
-        -std::cos(cameraYaw) * std::cos(cameraPitch)
-    };
-    const auto view{ glm::lookAtRH(cameraPosition, cameraPosition + lookDirection, { 0.0f, 1.0f, 0.0f }) };
-    auto projection{ glm::perspectiveRH_ZO(glm::radians(60.0f), viewport.width / viewport.height, 0.1f, 100.0f) };
-    projection[1][1] *= -1.0f; // Vulkan's framebuffer Y points down.
-    const auto viewProjection{ projection * view };
-    commandBuffer.pushConstants<glm::mat4>(*pipelineLayout, vk::ShaderStageFlagBits::eVertex, 0, viewProjection);
-    commandBuffer.draw(36, 1, 0, 0);
+    constexpr vk::DeviceSize vertexOffset{};
+    commandBuffer.bindVertexBuffers(0, *vertexBuffer.buffer, vertexOffset);
+    commandBuffer.bindIndexBuffer(*indexBuffer.buffer, 0, vk::IndexType::eUint16);
+    commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 0, *frame.cameraDescriptor, {});
+    commandBuffer.drawIndexed(cubeIndexCount, 1, 0, 0, 0);
     commandBuffer.endRendering();
 
     transitionSwapchainImage(commandBuffer, vk::ImageMemoryBarrier2{

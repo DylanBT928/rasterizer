@@ -25,6 +25,27 @@ class Rasterizer
     void run();
 
   private:
+    struct Vertex
+    {
+        glm::vec3 position;
+        glm::vec3 color;
+    };
+
+    struct AllocatedBuffer
+    {
+        vk::raii::DeviceMemory memory{ nullptr };
+        vk::raii::Buffer buffer{ nullptr };
+    };
+
+    struct FrameResources
+    {
+        vk::raii::CommandBuffer commandBuffer{ nullptr };
+        vk::raii::Semaphore imageAvailable{ nullptr };
+        vk::raii::Fence fence{ nullptr };
+        AllocatedBuffer cameraUniform{};
+        vk::raii::DescriptorSet cameraDescriptor{ nullptr };
+    };
+
     void initVulkan();
 
     void createInstance();
@@ -48,13 +69,19 @@ class Rasterizer
     void recreateSwapchain();
 
     vk::raii::ShaderModule createShaderModule(const char* path) const;
+    void createPipelineLayout();
     void createGraphicsPipeline();
 
+    AllocatedBuffer createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage,
+                                 vk::MemoryPropertyFlags properties) const;
+    void createCubeBuffers();
     void createFrameResources();
+    void createCameraDescriptors();
     void createPresentSemaphores();
     void updateCamera(float deltaSeconds);
+    void updateCameraUniform(const AllocatedBuffer& uniform) const;
     bool drawFrame();
-    void recordCommandBuffer(const vk::raii::CommandBuffer& commandBuffer, std::uint32_t imageIndex) const;
+    void recordCommandBuffer(const FrameResources& frame, std::uint32_t imageIndex) const;
     static void transitionSwapchainImage(const vk::raii::CommandBuffer& commandBuffer,
                                          const vk::ImageMemoryBarrier2& barrier);
 
@@ -93,17 +120,16 @@ class Rasterizer
     std::vector<vk::Image> swapchainImages{}; // owned by the swapchain
     std::vector<vk::raii::ImageView> swapchainImageViews{};
 
+    vk::raii::DescriptorSetLayout cameraDescriptorLayout{ nullptr };
     vk::raii::PipelineLayout pipelineLayout{ nullptr };
     vk::raii::Pipeline graphicsPipeline{ nullptr };
 
-    struct FrameResources
-    {
-        vk::raii::CommandBuffer commandBuffer{ nullptr };
-        vk::raii::Semaphore imageAvailable{ nullptr };
-        vk::raii::Fence fence{ nullptr };
-    };
+    AllocatedBuffer vertexBuffer{};
+    AllocatedBuffer indexBuffer{};
+    std::uint32_t cubeIndexCount{};
 
     vk::raii::CommandPool commandPool{ nullptr };
+    vk::raii::DescriptorPool cameraDescriptorPool{ nullptr };
     std::array<FrameResources, maxFramesInFlight> frames{};
     int currentFrame{};
     std::vector<vk::raii::Semaphore> renderFinished{};
