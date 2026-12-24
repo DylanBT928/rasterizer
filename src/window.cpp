@@ -23,7 +23,7 @@ Window::~Window()
 
 bool Window::shouldClose() const
 {
-    return glfwWindowShouldClose(handle) != 0;
+    return glfwWindowShouldClose(handle) != GLFW_FALSE;
 }
 
 GLFWwindow* Window::nativeHandle() const

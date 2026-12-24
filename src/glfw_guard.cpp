@@ -6,7 +6,7 @@
 
 GlfwGuard::GlfwGuard()
 {
-    if (glfwInit() != GLFW_TRUE)
+    if (glfwInit() == GLFW_FALSE)
     {
         throw std::runtime_error("failed to initialize glfw");
     }

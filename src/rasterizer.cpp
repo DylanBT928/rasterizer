@@ -4,9 +4,12 @@
 #include <vulkan/vulkan_raii.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <map>
+#include <optional>
 #include <print>
 #include <stdexcept>
 #include <string>
@@ -20,7 +23,7 @@ Rasterizer::Rasterizer()
 
 void Rasterizer::run()
 {
-    while (!window.shouldClose())
+    while (window.shouldClose() == false)
     {
         Window::pollEvents();
     }
@@ -33,6 +36,8 @@ void Rasterizer::initVulkan()
     createSurface();
     pickPhysicalDevice();
     createLogicalDevice();
+    createSwapchain();
+    createImageViews();
 }
 
 void Rasterizer::createInstance()
@@ -137,9 +142,9 @@ void Rasterizer::setupDebugMessenger()
 }
 
 VKAPI_ATTR vk::Bool32 VKAPI_CALL Rasterizer::debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT severity,
-                                                          vk::DebugUtilsMessageTypeFlagsEXT type,
-                                                          const vk::DebugUtilsMessengerCallbackDataEXT* pCallbackData,
-                                                          void* pUserData)
+                                                           vk::DebugUtilsMessageTypeFlagsEXT type,
+                                                           const vk::DebugUtilsMessengerCallbackDataEXT* pCallbackData,
+                                                           void* pUserData)
 {
     (void)pUserData; // unused but required by vulkan's debug callback signature
 
@@ -157,7 +162,7 @@ void Rasterizer::createSurface()
 {
     VkSurfaceKHR createdSurface;
 
-    if (glfwCreateWindowSurface(*instance, window.nativeHandle(), nullptr, &createdSurface) != 0)
+    if (glfwCreateWindowSurface(*instance, window.nativeHandle(), nullptr, &createdSurface) != VK_SUCCESS)
     {
         throw std::runtime_error("failed to create window surface");
     }
@@ -212,18 +217,11 @@ void Rasterizer::pickPhysicalDevice()
 
 bool Rasterizer::isPhysicalDeviceSuitable(const vk::raii::PhysicalDevice& pd)
 {
-
     // require support for vulkan 1.3+
     auto deviceProperties{ pd.getProperties() };
     bool supportsVulkan1_3{ deviceProperties.apiVersion >= vk::ApiVersion13 };
 
-    // look for a queue that supports graphics commands
-    auto queueFamilies{ pd.getQueueFamilyProperties() };
-    bool supportsGraphics{ std::ranges::any_of(queueFamilies, [](const auto& qfp)
-                                               { return !!(qfp.queueFlags & vk::QueueFlagBits::eGraphics); }) };
-
     // each required device extension must be supported
-    std::vector<const char*> requiredDeviceExtensions{ vk::KHRSwapchainExtensionName };
     auto availableDeviceExtensions{ pd.enumerateDeviceExtensionProperties() };
     auto supportsExtension{
         [&availableDeviceExtensions](const auto& requiredName)
@@ -232,7 +230,20 @@ bool Rasterizer::isPhysicalDeviceSuitable(const vk::raii::PhysicalDevice& pd)
                                        { return std::strcmp(extension.extensionName, requiredName) == 0; });
         }
     };
-    bool supportsRequiredExtensions{ std::ranges::all_of(requiredDeviceExtensions, supportsExtension) };
+
+    if (supportsVulkan1_3 == false ||
+        std::ranges::all_of(requiredDeviceExtension, supportsExtension) == false ||
+        findGraphicsPresentQueue(pd) == std::nullopt)
+    {
+        return false;
+    }
+
+    const auto capabilities{ pd.getSurfaceCapabilitiesKHR(*surface) };
+    if ((capabilities.supportedUsageFlags & vk::ImageUsageFlagBits::eColorAttachment) == vk::ImageUsageFlags{} ||
+        pd.getSurfaceFormatsKHR(*surface).empty() || pd.getSurfacePresentModesKHR(*surface).empty())
+    {
+        return false;
+    }
 
     // each optionally supported required features must be supported
     auto features{ pd.template getFeatures2<vk::PhysicalDeviceFeatures2,
@@ -241,26 +252,29 @@ bool Rasterizer::isPhysicalDeviceSuitable(const vk::raii::PhysicalDevice& pd)
     bool supportsRequiredFeatures{ features.template get<vk::PhysicalDeviceVulkan11Features>().shaderDrawParameters &&
                                    features.template get<vk::PhysicalDeviceVulkan13Features>().dynamicRendering };
 
-    return supportsVulkan1_3 && supportsGraphics && supportsRequiredExtensions && supportsRequiredFeatures;
+    return supportsRequiredFeatures;
+}
+
+std::optional<std::uint32_t> Rasterizer::findGraphicsPresentQueue(const vk::raii::PhysicalDevice& pd) const
+{
+    const auto queueFamilies{ pd.getQueueFamilyProperties() };
+    for (std::uint32_t index{}; index < queueFamilies.size(); ++index)
+    {
+        const auto& family{ queueFamilies[index] };
+        if (family.queueCount > 0 && (family.queueFlags & vk::QueueFlagBits::eGraphics) &&
+            pd.getSurfaceSupportKHR(index, *surface))
+        {
+            return index;
+        }
+    }
+
+    return std::nullopt;
 }
 
 void Rasterizer::createLogicalDevice()
 {
-    std::vector<vk::QueueFamilyProperties> queueFamilyProperties{ physicalDevice.getQueueFamilyProperties() };
-
-    // query for both graphics and presentation support
-    std::uint32_t queueIndex{ ~0u };
-    for (std::uint32_t qfpIndex{}; qfpIndex < queueFamilyProperties.size(); ++qfpIndex)
-    {
-        if ((queueFamilyProperties[qfpIndex].queueFlags & vk::QueueFlagBits::eGraphics) &&
-            physicalDevice.getSurfaceSupportKHR(qfpIndex, *surface))
-        {
-            queueIndex = qfpIndex;
-            break;
-        }
-    }
-
-    if (queueIndex == ~0u)
+    const auto queueIndex{ findGraphicsPresentQueue(physicalDevice) };
+    if (queueIndex == std::nullopt)
     {
         throw std::runtime_error("could not find a queue that supports both graphics and presentation");
     }
@@ -282,7 +296,7 @@ void Rasterizer::createLogicalDevice()
 
     // specify the number of queues we want for a single queue family
     vk::DeviceQueueCreateInfo deviceQueueCreateInfo{
-        .queueFamilyIndex = queueIndex,
+        .queueFamilyIndex = *queueIndex,
         .queueCount = 1,
         .pQueuePriorities = &queuePriority
     };
@@ -296,5 +310,99 @@ void Rasterizer::createLogicalDevice()
     };
 
     device = vk::raii::Device(physicalDevice, deviceCreateInfo);
-    graphicsQueue = vk::raii::Queue(device, queueIndex, 0);
+    graphicsQueue = vk::raii::Queue(device, *queueIndex, 0);
+}
+
+void Rasterizer::createSwapchain()
+{
+    const auto capabilities{ physicalDevice.getSurfaceCapabilitiesKHR(*surface) };
+    const auto formats{ physicalDevice.getSurfaceFormatsKHR(*surface) };
+    const auto presentModes{ physicalDevice.getSurfacePresentModesKHR(*surface) };
+    if (formats.empty() || presentModes.empty() ||
+        (capabilities.supportedUsageFlags & vk::ImageUsageFlagBits::eColorAttachment) == vk::ImageUsageFlags{})
+    {
+        throw std::runtime_error("surface does not support a color-attachment swapchain");
+    }
+
+    const auto preferredFormat{ std::ranges::find_if(formats, [](const auto& format)
+                                                     { return format.format == vk::Format::eB8G8R8A8Srgb &&
+                                                              format.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear; }) };
+    const auto surfaceFormat{ preferredFormat != formats.end() ? *preferredFormat : formats.front() };
+    const auto presentMode{ std::ranges::find(presentModes, vk::PresentModeKHR::eMailbox) != presentModes.end()
+                                ? vk::PresentModeKHR::eMailbox
+                                : vk::PresentModeKHR::eFifo };
+
+    auto extent{ capabilities.currentExtent };
+    if (extent.width == std::numeric_limits<std::uint32_t>::max())
+    {
+        int framebufferWidth{}, framebufferHeight{};
+        glfwGetFramebufferSize(window.nativeHandle(), &framebufferWidth, &framebufferHeight);
+        if (framebufferWidth <= 0 || framebufferHeight <= 0)
+        {
+            throw std::runtime_error("cannot create swapchain with an empty framebuffer");
+        }
+
+        extent.width = std::clamp(static_cast<std::uint32_t>(framebufferWidth),
+                                  capabilities.minImageExtent.width, capabilities.maxImageExtent.width);
+        extent.height = std::clamp(static_cast<std::uint32_t>(framebufferHeight),
+                                   capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
+    }
+    if (extent.width == 0 || extent.height == 0)
+    {
+        throw std::runtime_error("cannot create swapchain with an empty surface extent");
+    }
+
+    auto imageCount{ capabilities.minImageCount };
+    if (capabilities.maxImageCount == 0 || imageCount < capabilities.maxImageCount)
+    {
+        ++imageCount;
+    }
+
+    constexpr std::array alphaModes{ vk::CompositeAlphaFlagBitsKHR::eOpaque,
+                                     vk::CompositeAlphaFlagBitsKHR::ePreMultiplied,
+                                     vk::CompositeAlphaFlagBitsKHR::ePostMultiplied,
+                                     vk::CompositeAlphaFlagBitsKHR::eInherit };
+    const auto compositeAlpha{ std::ranges::find_if(alphaModes, [&capabilities](auto mode)
+                                                    { return bool(capabilities.supportedCompositeAlpha & mode); }) };
+    if (compositeAlpha == alphaModes.end())
+    {
+        throw std::runtime_error("surface has no supported composite alpha mode");
+    }
+
+    const vk::SwapchainCreateInfoKHR createInfo{
+        .surface = *surface,
+        .minImageCount = imageCount,
+        .imageFormat = surfaceFormat.format,
+        .imageColorSpace = surfaceFormat.colorSpace,
+        .imageExtent = extent,
+        .imageArrayLayers = 1,
+        .imageUsage = vk::ImageUsageFlagBits::eColorAttachment,
+        .imageSharingMode = vk::SharingMode::eExclusive,
+        .preTransform = capabilities.currentTransform,
+        .compositeAlpha = *compositeAlpha,
+        .presentMode = presentMode,
+        .clipped = vk::True
+    };
+
+    swapchain = device.createSwapchainKHR(createInfo);
+    swapchainImageFormat = surfaceFormat.format;
+    swapchainExtent = extent;
+    swapchainImages = swapchain.getImages();
+}
+
+void Rasterizer::createImageViews()
+{
+    swapchainImageViews.reserve(swapchainImages.size());
+    for (const auto image : swapchainImages)
+    {
+        const vk::ImageViewCreateInfo createInfo{
+            .image = image,
+            .viewType = vk::ImageViewType::e2D,
+            .format = swapchainImageFormat,
+            .subresourceRange = { .aspectMask = vk::ImageAspectFlagBits::eColor,
+                                  .levelCount = 1,
+                                  .layerCount = 1 }
+        };
+        swapchainImageViews.emplace_back(device.createImageView(createInfo));
+    }
 }

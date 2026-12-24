@@ -5,6 +5,8 @@
 
 #include <vulkan/vulkan_raii.hpp>
 
+#include <cstdint>
+#include <optional>
 #include <vector>
 
 class Rasterizer
@@ -36,7 +38,11 @@ class Rasterizer
 
     void pickPhysicalDevice();
     bool isPhysicalDeviceSuitable(const vk::raii::PhysicalDevice& pd);
+    std::optional<std::uint32_t> findGraphicsPresentQueue(const vk::raii::PhysicalDevice& pd) const;
     void createLogicalDevice();
+
+    void createSwapchain();
+    void createImageViews();
 
 #ifdef NDEBUG
     static constexpr bool enableValidationLayers{ false };
@@ -54,6 +60,7 @@ class Rasterizer
     vk::raii::Instance instance{ nullptr };
     vk::raii::DebugUtilsMessengerEXT debugMessenger{ nullptr };
     const std::vector<const char*> validationLayers{ "VK_LAYER_KHRONOS_validation" };
+    vk::raii::SurfaceKHR surface{ nullptr };
 
     vk::raii::PhysicalDevice physicalDevice{ nullptr };
     vk::raii::Device device{ nullptr };
@@ -61,5 +68,9 @@ class Rasterizer
     std::vector<const char*> requiredDeviceExtension{ vk::KHRSwapchainExtensionName };
     vk::raii::Queue graphicsQueue{ nullptr };
 
-    vk::raii::SurfaceKHR surface{ nullptr };
+    vk::raii::SwapchainKHR swapchain{ nullptr };
+    vk::Format swapchainImageFormat{ vk::Format::eUndefined };
+    vk::Extent2D swapchainExtent{};
+    std::vector<vk::Image> swapchainImages{}; // owned by the swapchain
+    std::vector<vk::raii::ImageView> swapchainImageViews{};
 };
