@@ -64,8 +64,8 @@ class Rasterizer
     static constexpr bool enableValidationLayers{ true };
 #endif
 
-    static constexpr int width{ 800 };
-    static constexpr int height{ 600 };
+    static constexpr int width{ 1920 };
+    static constexpr int height{ 1080 };
     static constexpr int maxFramesInFlight{ 2 };
 
     GlfwGuard glfwGuard{};
