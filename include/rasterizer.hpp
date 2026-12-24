@@ -3,6 +3,7 @@
 #include "glfw_guard.hpp"
 #include "window.hpp"
 
+#include <glm/vec3.hpp>
 #include <vulkan/vulkan_raii.hpp>
 
 #include <array>
@@ -51,6 +52,7 @@ class Rasterizer
 
     void createFrameResources();
     void createPresentSemaphores();
+    void updateCamera(float deltaSeconds);
     void drawFrame();
     void recordCommandBuffer(const vk::raii::CommandBuffer& commandBuffer, std::uint32_t imageIndex) const;
     static void transitionSwapchainImage(const vk::raii::CommandBuffer& commandBuffer,
@@ -68,6 +70,9 @@ class Rasterizer
 
     GlfwGuard glfwGuard{};
     Window window{ width, height, "rasterizer" };
+    glm::vec3 cameraPosition{ 0.0f, 0.0f, 2.0f };
+    float cameraYaw{};
+    float cameraPitch{};
 
     vk::raii::Context context{};
     vk::raii::Instance instance{ nullptr };

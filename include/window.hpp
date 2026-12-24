@@ -15,6 +15,7 @@ class Window
     Window& operator=(Window&&) = delete;
 
     [[nodiscard]] bool shouldClose() const;
+    [[nodiscard]] bool isKeyDown(int key) const;
     [[nodiscard]] GLFWwindow* nativeHandle() const;
     static void pollEvents();
 

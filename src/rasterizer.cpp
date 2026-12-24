@@ -1,10 +1,16 @@
 #include "rasterizer.hpp"
 
 #include <GLFW/glfw3.h>
+#include <glm/ext/matrix_clip_space.hpp>
+#include <glm/ext/matrix_transform.hpp>
+#include <glm/geometric.hpp>
+#include <glm/trigonometric.hpp>
 #include <vulkan/vulkan_raii.hpp>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -26,6 +32,7 @@ Rasterizer::Rasterizer()
 
 void Rasterizer::run()
 {
+    auto previousTime{ std::chrono::steady_clock::now() };
     try
     {
         while (window.shouldClose() == false)
@@ -33,6 +40,10 @@ void Rasterizer::run()
             Window::pollEvents();
             if (window.shouldClose() == false)
             {
+                const auto now{ std::chrono::steady_clock::now() };
+                const auto elapsed{ std::chrono::duration<float>(now - previousTime).count() };
+                previousTime = now;
+                updateCamera(std::min(elapsed, 0.05f));
                 drawFrame();
             }
         }
@@ -44,6 +55,33 @@ void Rasterizer::run()
     }
 
     device.waitIdle();
+}
+
+void Rasterizer::updateCamera(float deltaSeconds)
+{
+    constexpr float movementSpeed{ 2.0f };
+    constexpr float turnSpeed{ glm::radians(90.0f) };
+    constexpr float pitchLimit{ glm::radians(89.0f) };
+
+    const auto axis{ [this](int positive, int negative)
+                     {
+                         return static_cast<float>(window.isKeyDown(positive)) -
+                                static_cast<float>(window.isKeyDown(negative));
+                     } };
+    cameraYaw += axis(GLFW_KEY_RIGHT, GLFW_KEY_LEFT) * turnSpeed * deltaSeconds;
+    cameraPitch = std::clamp(cameraPitch + axis(GLFW_KEY_UP, GLFW_KEY_DOWN) * turnSpeed * deltaSeconds,
+                             -pitchLimit, pitchLimit);
+
+    const glm::vec3 forward{ std::sin(cameraYaw), 0.0f, -std::cos(cameraYaw) };
+    const glm::vec3 right{ std::cos(cameraYaw), 0.0f, std::sin(cameraYaw) };
+    const glm::vec3 up{ 0.0f, 1.0f, 0.0f };
+    const auto movement{ axis(GLFW_KEY_W, GLFW_KEY_S) * forward +
+                         axis(GLFW_KEY_D, GLFW_KEY_A) * right +
+                         axis(GLFW_KEY_SPACE, GLFW_KEY_LEFT_CONTROL) * up };
+    if (glm::dot(movement, movement) > 0.0f)
+    {
+        cameraPosition += glm::normalize(movement) * movementSpeed * deltaSeconds;
+    }
 }
 
 void Rasterizer::initVulkan()
@@ -541,7 +579,15 @@ void Rasterizer::createGraphicsPipeline()
         .pAttachments = &colorAttachment
     };
 
-    pipelineLayout = device.createPipelineLayout(vk::PipelineLayoutCreateInfo{});
+    constexpr vk::PushConstantRange cameraRange{
+        .stageFlags = vk::ShaderStageFlagBits::eVertex,
+        .size = sizeof(glm::mat4)
+    };
+    const vk::PipelineLayoutCreateInfo layoutInfo{
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &cameraRange
+    };
+    pipelineLayout = device.createPipelineLayout(layoutInfo);
 
     const vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> pipelineInfo{
         { .stageCount = static_cast<std::uint32_t>(shaderStages.size()),
@@ -700,6 +746,17 @@ void Rasterizer::recordCommandBuffer(const vk::raii::CommandBuffer& commandBuffe
     };
     commandBuffer.setViewport(0, viewport);
     commandBuffer.setScissor(0, renderArea);
+
+    const glm::vec3 lookDirection{
+        std::sin(cameraYaw) * std::cos(cameraPitch),
+        std::sin(cameraPitch),
+        -std::cos(cameraYaw) * std::cos(cameraPitch)
+    };
+    const auto view{ glm::lookAtRH(cameraPosition, cameraPosition + lookDirection, { 0.0f, 1.0f, 0.0f }) };
+    auto projection{ glm::perspectiveRH_ZO(glm::radians(60.0f), viewport.width / viewport.height, 0.1f, 100.0f) };
+    projection[1][1] *= -1.0f; // Vulkan's framebuffer Y points down.
+    const auto viewProjection{ projection * view };
+    commandBuffer.pushConstants<glm::mat4>(*pipelineLayout, vk::ShaderStageFlagBits::eVertex, 0, viewProjection);
     commandBuffer.draw(3, 1, 0, 0);
     commandBuffer.endRendering();
 

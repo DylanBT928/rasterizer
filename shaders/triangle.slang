@@ -1,7 +1,9 @@
+import camera;
+
 static const float2 positions[3] = {
-    float2(0.0, -0.5),
-    float2(0.5, 0.5),
-    float2(-0.5, 0.5)
+    float2(0.0, 0.5),
+    float2(0.5, -0.5),
+    float2(-0.5, -0.5)
 };
 
 static const float3 colors[3] = {
@@ -20,7 +22,7 @@ struct VertexOutput
 VertexOutput vertMain(uint vertexIndex : SV_VertexID)
 {
     VertexOutput output;
-    output.position = float4(positions[vertexIndex], 0.0, 1.0);
+    output.position = worldToClip(float3(positions[vertexIndex], 0.0));
     output.color = colors[vertexIndex];
     return output;
 }

@@ -46,13 +46,15 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 )
 
 set(SHADERS_DIR "${PROJECT_DIR}/shaders")
-set(SHADER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/triangle.slang")
+set(SHADER_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
+set(SHADER_SOURCE "${SHADER_SOURCE_DIR}/triangle.slang")
 set(SHADER_BINARY "${SHADERS_DIR}/triangle.spv")
 
 add_custom_command(
     OUTPUT "${SHADER_BINARY}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${SHADERS_DIR}"
     COMMAND "${SLANGC_EXECUTABLE}" "${SHADER_SOURCE}"
+        -I "${SHADER_SOURCE_DIR}"
         -target spirv
         -profile spirv_1_4
         -emit-spirv-directly
@@ -60,7 +62,7 @@ add_custom_command(
         -entry vertMain
         -entry fragMain
         -o "${SHADER_BINARY}"
-    DEPENDS "${SHADER_SOURCE}"
+    DEPENDS "${SHADER_SOURCE}" "${SHADER_SOURCE_DIR}/camera.slang"
     COMMENT "Compiling triangle shaders"
     VERBATIM
 )

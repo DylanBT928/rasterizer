@@ -14,6 +14,14 @@ Window::Window(int width, int height, const char* title)
     {
         throw std::runtime_error("failed to create glfw window");
     }
+
+    glfwSetKeyCallback(handle, [](GLFWwindow* window, int key, int, int action, int)
+                       {
+                           if (key == GLFW_KEY_Q && action == GLFW_PRESS)
+                           {
+                               glfwSetWindowShouldClose(window, GLFW_TRUE);
+                           }
+                       });
 }
 
 Window::~Window()
@@ -24,6 +32,11 @@ Window::~Window()
 bool Window::shouldClose() const
 {
     return glfwWindowShouldClose(handle) != GLFW_FALSE;
+}
+
+bool Window::isKeyDown(int key) const
+{
+    return glfwGetKey(handle, key) == GLFW_PRESS;
 }
 
 GLFWwindow* Window::nativeHandle() const
