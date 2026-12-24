@@ -9,12 +9,13 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <vector>
 
 class Rasterizer
 {
   public:
-    Rasterizer();
+    explicit Rasterizer(std::span<char* const> modelPaths);
 
     Rasterizer(const Rasterizer&) = delete;
     Rasterizer(Rasterizer&&) = delete;
@@ -37,6 +38,13 @@ class Rasterizer
         vk::raii::Buffer buffer{ nullptr };
     };
 
+    struct DepthAttachment
+    {
+        vk::raii::DeviceMemory memory{ nullptr };
+        vk::raii::Image image{ nullptr };
+        vk::raii::ImageView view{ nullptr };
+    };
+
     struct FrameResources
     {
         vk::raii::CommandBuffer commandBuffer{ nullptr };
@@ -44,9 +52,10 @@ class Rasterizer
         vk::raii::Fence fence{ nullptr };
         AllocatedBuffer cameraUniform{};
         vk::raii::DescriptorSet cameraDescriptor{ nullptr };
+        std::optional<DepthAttachment> depth{};
     };
 
-    void initVulkan();
+    void initVulkan(std::span<char* const> modelPaths);
 
     void createInstance();
     std::vector<const char*> getRequiredInstanceExtensions();
@@ -66,15 +75,19 @@ class Rasterizer
 
     void createSwapchain();
     void createImageViews();
+    void createDepthAttachments();
     void recreateSwapchain();
 
     vk::raii::ShaderModule createShaderModule(const char* path) const;
     void createPipelineLayout();
     void createGraphicsPipeline();
 
+    vk::raii::DeviceMemory allocateMemory(const vk::MemoryRequirements& requirements,
+                                          vk::MemoryPropertyFlags properties) const;
     AllocatedBuffer createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage,
                                  vk::MemoryPropertyFlags properties) const;
-    void createCubeBuffers();
+    void appendModel(const char* path, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices) const;
+    void createMeshBuffers(std::span<char* const> modelPaths);
     void createFrameResources();
     void createCameraDescriptors();
     void createPresentSemaphores();
@@ -82,8 +95,7 @@ class Rasterizer
     void updateCameraUniform(const AllocatedBuffer& uniform) const;
     bool drawFrame();
     void recordCommandBuffer(const FrameResources& frame, std::uint32_t imageIndex) const;
-    static void transitionSwapchainImage(const vk::raii::CommandBuffer& commandBuffer,
-                                         const vk::ImageMemoryBarrier2& barrier);
+    static void transitionImage(const vk::raii::CommandBuffer& commandBuffer, const vk::ImageMemoryBarrier2& barrier);
 
 #ifdef NDEBUG
     static constexpr bool enableValidationLayers{ false };
@@ -116,6 +128,7 @@ class Rasterizer
 
     vk::raii::SwapchainKHR swapchain{ nullptr };
     vk::Format swapchainImageFormat{ vk::Format::eUndefined };
+    vk::Format depthFormat{ vk::Format::eUndefined };
     vk::Extent2D swapchainExtent{};
     std::vector<vk::Image> swapchainImages{}; // owned by the swapchain
     std::vector<vk::raii::ImageView> swapchainImageViews{};
@@ -126,7 +139,7 @@ class Rasterizer
 
     AllocatedBuffer vertexBuffer{};
     AllocatedBuffer indexBuffer{};
-    std::uint32_t cubeIndexCount{};
+    std::uint32_t meshIndexCount{};
 
     vk::raii::CommandPool commandPool{ nullptr };
     vk::raii::DescriptorPool cameraDescriptorPool{ nullptr };

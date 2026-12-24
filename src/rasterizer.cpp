@@ -1,10 +1,12 @@
 #include "rasterizer.hpp"
 
 #include <GLFW/glfw3.h>
+#include <glm/common.hpp>
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/geometric.hpp>
 #include <glm/trigonometric.hpp>
+#include <tiny_obj_loader.h>
 #include <vulkan/vulkan_raii.hpp>
 
 #include <algorithm>
@@ -14,6 +16,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <format>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -24,11 +28,11 @@
 #include <utility>
 #include <vector>
 
-Rasterizer::Rasterizer()
+Rasterizer::Rasterizer(std::span<char* const> modelPaths)
 {
     cameraYaw = std::atan2(-cameraPosition.x, cameraPosition.z);
     cameraPitch = std::atan2(-cameraPosition.y, std::hypot(cameraPosition.x, cameraPosition.z));
-    initVulkan();
+    initVulkan(modelPaths);
 }
 
 void Rasterizer::run()
@@ -99,7 +103,7 @@ void Rasterizer::updateCamera(float deltaSeconds)
     }
 }
 
-void Rasterizer::initVulkan()
+void Rasterizer::initVulkan(std::span<char* const> modelPaths)
 {
     createInstance();
     setupDebugMessenger();
@@ -108,11 +112,12 @@ void Rasterizer::initVulkan()
     createLogicalDevice();
     createSwapchain();
     createImageViews();
+    createDepthAttachments();
     window.consumeFramebufferResize();
     createPipelineLayout();
     createGraphicsPipeline();
     createFrameResources();
-    createCubeBuffers();
+    createMeshBuffers(modelPaths);
     createCameraDescriptors();
 }
 
@@ -486,6 +491,46 @@ void Rasterizer::createImageViews()
     }
 }
 
+void Rasterizer::createDepthAttachments()
+{
+    for (const auto format : { vk::Format::eD32Sfloat, vk::Format::eD16Unorm })
+    {
+        const auto features{ physicalDevice.getFormatProperties(format).optimalTilingFeatures };
+        if ((features & vk::FormatFeatureFlagBits::eDepthStencilAttachment) != vk::FormatFeatureFlags{})
+        {
+            depthFormat = format;
+            break;
+        }
+    }
+    if (depthFormat == vk::Format::eUndefined)
+    {
+        throw std::runtime_error("no supported depth attachment format");
+    }
+
+    for (auto& frame : frames)
+    {
+        auto& depth{ frame.depth.emplace() };
+        depth.image = device.createImage({
+            .imageType = vk::ImageType::e2D,
+            .format = depthFormat,
+            .extent = { .width = swapchainExtent.width, .height = swapchainExtent.height, .depth = 1 },
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage = vk::ImageUsageFlagBits::eDepthStencilAttachment
+        });
+        depth.memory = allocateMemory(depth.image.getMemoryRequirements(), vk::MemoryPropertyFlagBits::eDeviceLocal);
+        depth.image.bindMemory(*depth.memory, 0);
+        depth.view = device.createImageView({
+            .image = *depth.image,
+            .viewType = vk::ImageViewType::e2D,
+            .format = depthFormat,
+            .subresourceRange = { .aspectMask = vk::ImageAspectFlagBits::eDepth, .levelCount = 1, .layerCount = 1 }
+        });
+    }
+}
+
 void Rasterizer::recreateSwapchain()
 {
     int framebufferWidth{};
@@ -507,12 +552,14 @@ void Rasterizer::recreateSwapchain()
     swapchainImageViews.clear();
 
     const auto oldFormat{ swapchainImageFormat };
+    const auto oldDepthFormat{ depthFormat };
 
     createSwapchain();
     createImageViews();
+    createDepthAttachments();
     window.consumeFramebufferResize();
     createPresentSemaphores();
-    if (swapchainImageFormat != oldFormat)
+    if (swapchainImageFormat != oldFormat || depthFormat != oldDepthFormat)
     {
         graphicsPipeline.clear();
         createGraphicsPipeline();
@@ -612,7 +659,7 @@ void Rasterizer::createGraphicsPipeline()
         .depthClampEnable = vk::False,
         .rasterizerDiscardEnable = vk::False,
         .polygonMode = vk::PolygonMode::eFill,
-        .cullMode = vk::CullModeFlagBits::eBack,
+        .cullMode = vk::CullModeFlagBits::eNone,
         .frontFace = vk::FrontFace::eClockwise,
         .depthBiasEnable = vk::False,
         .lineWidth = 1.0f
@@ -631,6 +678,11 @@ void Rasterizer::createGraphicsPipeline()
         .attachmentCount = 1,
         .pAttachments = &colorAttachment
     };
+    constexpr vk::PipelineDepthStencilStateCreateInfo depthState{
+        .depthTestEnable = vk::True,
+        .depthWriteEnable = vk::True,
+        .depthCompareOp = vk::CompareOp::eLess
+    };
 
     const vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> pipelineInfo{
         { .stageCount = static_cast<std::uint32_t>(shaderStages.size()),
@@ -640,59 +692,137 @@ void Rasterizer::createGraphicsPipeline()
           .pViewportState = &viewportState,
           .pRasterizationState = &rasterization,
           .pMultisampleState = &multisampling,
+          .pDepthStencilState = &depthState,
           .pColorBlendState = &colorBlending,
           .pDynamicState = &dynamicState,
           .layout = *pipelineLayout,
           .renderPass = nullptr },
-        { .colorAttachmentCount = 1, .pColorAttachmentFormats = &swapchainImageFormat }
+        { .colorAttachmentCount = 1, .pColorAttachmentFormats = &swapchainImageFormat,
+          .depthAttachmentFormat = depthFormat }
     };
 
     graphicsPipeline = device.createGraphicsPipeline(nullptr, pipelineInfo.get<vk::GraphicsPipelineCreateInfo>());
 }
 
-Rasterizer::AllocatedBuffer Rasterizer::createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage,
-                                                     vk::MemoryPropertyFlags properties) const
+vk::raii::DeviceMemory Rasterizer::allocateMemory(const vk::MemoryRequirements& requirements,
+                                                vk::MemoryPropertyFlags properties) const
 {
-    AllocatedBuffer allocation{};
-    allocation.buffer = device.createBuffer({ .size = size, .usage = usage, .sharingMode = vk::SharingMode::eExclusive });
-    const auto requirements{ allocation.buffer.getMemoryRequirements() };
     const auto memoryProperties{ physicalDevice.getMemoryProperties() };
     for (std::uint32_t i{}; i < memoryProperties.memoryTypeCount; ++i)
     {
         if ((requirements.memoryTypeBits & (1u << i)) != 0 &&
             (memoryProperties.memoryTypes[i].propertyFlags & properties) == properties)
         {
-            allocation.memory = device.allocateMemory({ .allocationSize = requirements.size, .memoryTypeIndex = i });
-            allocation.buffer.bindMemory(*allocation.memory, 0);
-            return allocation;
+            return device.allocateMemory({ .allocationSize = requirements.size, .memoryTypeIndex = i });
         }
     }
-    throw std::runtime_error("failed to find compatible buffer memory");
+    throw std::runtime_error("failed to find compatible device memory");
 }
 
-void Rasterizer::createCubeBuffers()
+Rasterizer::AllocatedBuffer Rasterizer::createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage,
+                                                    vk::MemoryPropertyFlags properties) const
 {
-    constexpr std::array<Vertex, 8> vertices{{
-        { { -0.5f,  0.5f,  0.5f }, { 1.0f, 0.0f, 0.0f } },
-        { {  0.5f,  0.5f,  0.5f }, { 0.0f, 1.0f, 0.0f } },
-        { {  0.5f, -0.5f,  0.5f }, { 0.0f, 0.0f, 1.0f } },
-        { { -0.5f, -0.5f,  0.5f }, { 1.0f, 1.0f, 1.0f } },
-        { { -0.5f,  0.5f, -0.5f }, { 0.0f, 1.0f, 1.0f } },
-        { {  0.5f,  0.5f, -0.5f }, { 1.0f, 0.0f, 1.0f } },
-        { {  0.5f, -0.5f, -0.5f }, { 1.0f, 1.0f, 0.0f } },
-        { { -0.5f, -0.5f, -0.5f }, { 0.0f, 0.0f, 0.0f } }
-    }};
-    constexpr std::array<std::uint16_t, 36> indices{
-        0, 1, 2, 0, 2, 3, // front
-        1, 5, 6, 1, 6, 2, // right
-        5, 4, 7, 5, 7, 6, // back
-        4, 0, 3, 4, 3, 7, // left
-        4, 5, 1, 4, 1, 0, // top
-        3, 2, 6, 3, 6, 7  // bottom
-    };
-    constexpr auto vertexBytes{ vertices.size() * sizeof(Vertex) };
-    constexpr auto indexBytes{ indices.size() * sizeof(indices[0]) };
-    cubeIndexCount = static_cast<std::uint32_t>(indices.size());
+    AllocatedBuffer allocation{};
+    allocation.buffer = device.createBuffer({ .size = size, .usage = usage, .sharingMode = vk::SharingMode::eExclusive });
+    allocation.memory = allocateMemory(allocation.buffer.getMemoryRequirements(), properties);
+    allocation.buffer.bindMemory(*allocation.memory, 0);
+    return allocation;
+}
+
+void Rasterizer::appendModel(const char* path, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices) const
+{
+    tinyobj::attrib_t attributes{};
+    std::vector<tinyobj::shape_t> shapes{};
+    std::vector<tinyobj::material_t> materials{};
+    std::string warning{};
+    std::string error{};
+    const auto materialDirectory{ std::filesystem::path(path).parent_path().string() };
+    if (tinyobj::LoadObj(&attributes, &shapes, &materials, &warning, &error, path, materialDirectory.c_str()) == false)
+    {
+        throw std::runtime_error(std::format("failed to load OBJ '{}': {}", path, error));
+    }
+    if (warning.empty() == false)
+    {
+        std::print(stderr, "OBJ warning ({}): {}\n", path, warning);
+    }
+
+    const auto vertexCount{ attributes.vertices.size() / 3 };
+    const auto firstVertex{ vertices.size() };
+    constexpr auto maxCount{ std::numeric_limits<std::uint32_t>::max() };
+    if (vertexCount == 0 || vertexCount > maxCount - firstVertex)
+    {
+        throw std::runtime_error(std::format("OBJ '{}' has no vertices or exceeds the vertex limit", path));
+    }
+    auto lower{ glm::vec3(std::numeric_limits<float>::max()) };
+    auto upper{ glm::vec3(std::numeric_limits<float>::lowest()) };
+    for (std::size_t i{}; i < vertexCount; ++i)
+    {
+        const auto base{ 3 * i };
+        const glm::vec3 position{ attributes.vertices[base], attributes.vertices[base + 1], attributes.vertices[base + 2] };
+        if (std::isfinite(position.x) == false || std::isfinite(position.y) == false || std::isfinite(position.z) == false)
+        {
+            throw std::runtime_error(std::format("OBJ '{}' has a non-finite vertex position", path));
+        }
+        lower = glm::min(lower, position);
+        upper = glm::max(upper, position);
+        glm::vec3 color{ 1.0f };
+        if (attributes.colors.size() == attributes.vertices.size())
+        {
+            color = { attributes.colors[base], attributes.colors[base + 1], attributes.colors[base + 2] };
+        }
+        vertices.push_back({ position, color });
+    }
+
+    const auto extent{ upper - lower };
+    const auto longestSide{ std::max({ extent.x, extent.y, extent.z }) };
+    if (longestSide <= 0.0f || std::isfinite(longestSide) == false)
+    {
+        throw std::runtime_error(std::format("OBJ '{}' has unsupported bounds", path));
+    }
+    const auto center{ lower + extent * 0.5f };
+    for (std::size_t i{ firstVertex }; i < vertices.size(); ++i)
+    {
+        vertices[i].position = (vertices[i].position - center) / longestSide;
+    }
+
+    const auto firstIndex{ indices.size() };
+    for (const auto& shape : shapes)
+    {
+        const auto& mesh{ shape.mesh };
+        if (std::ranges::any_of(mesh.num_face_vertices, [](auto count) { return count != 3; }))
+        {
+            throw std::runtime_error(std::format("OBJ '{}' contains a face that could not be triangulated", path));
+        }
+        if (mesh.indices.size() > maxCount - indices.size())
+        {
+            throw std::runtime_error(std::format("OBJ '{}' exceeds the index limit", path));
+        }
+        for (const auto& index : mesh.indices)
+        {
+            if (index.vertex_index < 0 || static_cast<std::size_t>(index.vertex_index) >= vertexCount)
+            {
+                throw std::runtime_error(std::format("OBJ '{}' references an invalid vertex", path));
+            }
+            indices.push_back(static_cast<std::uint32_t>(firstVertex + static_cast<std::size_t>(index.vertex_index)));
+        }
+    }
+    if (indices.size() == firstIndex)
+    {
+        throw std::runtime_error(std::format("OBJ '{}' has no faces", path));
+    }
+}
+
+void Rasterizer::createMeshBuffers(std::span<char* const> modelPaths)
+{
+    std::vector<Vertex> vertices{};
+    std::vector<std::uint32_t> indices{};
+    for (const auto* path : modelPaths)
+    {
+        appendModel(path, vertices, indices);
+    }
+    const auto vertexBytes{ vertices.size() * sizeof(Vertex) };
+    const auto indexBytes{ indices.size() * sizeof(indices[0]) };
+    meshIndexCount = static_cast<std::uint32_t>(indices.size());
 
     const auto staging{ createBuffer(vertexBytes + indexBytes, vk::BufferUsageFlagBits::eTransferSrc,
                                     vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent) };
@@ -896,7 +1026,7 @@ void Rasterizer::recordCommandBuffer(const FrameResources& frame, std::uint32_t 
     };
 
     // frame clears the whole image so its previous contents can be discarded
-    transitionSwapchainImage(commandBuffer, vk::ImageMemoryBarrier2{
+    transitionImage(commandBuffer, vk::ImageMemoryBarrier2{
         .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
         .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
         .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
@@ -907,6 +1037,24 @@ void Rasterizer::recordCommandBuffer(const FrameResources& frame, std::uint32_t 
         .image = image,
         .subresourceRange = colorRange });
 
+    constexpr auto depthLayout{ vk::ImageLayout::eDepthStencilAttachmentOptimal };
+    transitionImage(commandBuffer, vk::ImageMemoryBarrier2{
+        .dstStageMask = vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests,
+        .dstAccessMask = vk::AccessFlagBits2::eDepthStencilAttachmentRead | vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
+        .oldLayout = vk::ImageLayout::eUndefined,
+        .newLayout = depthLayout,
+        .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
+        .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
+        .image = *frame.depth->image,
+        .subresourceRange = { .aspectMask = vk::ImageAspectFlagBits::eDepth, .levelCount = 1, .layerCount = 1 }
+    });
+    const vk::RenderingAttachmentInfo depthAttachment{
+        .imageView = *frame.depth->view,
+        .imageLayout = depthLayout,
+        .loadOp = vk::AttachmentLoadOp::eClear,
+        .storeOp = vk::AttachmentStoreOp::eDontCare,
+        .clearValue = vk::ClearValue{ vk::ClearDepthStencilValue{ .depth = 1.0f } }
+    };
     const vk::RenderingAttachmentInfo colorAttachment{
         .imageView = *swapchainImageViews[imageIndex],
         .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
@@ -919,7 +1067,8 @@ void Rasterizer::recordCommandBuffer(const FrameResources& frame, std::uint32_t 
         .renderArea = renderArea,
         .layerCount = 1,
         .colorAttachmentCount = 1,
-        .pColorAttachments = &colorAttachment
+        .pColorAttachments = &colorAttachment,
+        .pDepthAttachment = &depthAttachment
     };
     commandBuffer.beginRendering(renderingInfo);
     commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *graphicsPipeline);
@@ -934,12 +1083,12 @@ void Rasterizer::recordCommandBuffer(const FrameResources& frame, std::uint32_t 
 
     constexpr vk::DeviceSize vertexOffset{};
     commandBuffer.bindVertexBuffers(0, *vertexBuffer.buffer, vertexOffset);
-    commandBuffer.bindIndexBuffer(*indexBuffer.buffer, 0, vk::IndexType::eUint16);
+    commandBuffer.bindIndexBuffer(*indexBuffer.buffer, 0, vk::IndexType::eUint32);
     commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 0, *frame.cameraDescriptor, {});
-    commandBuffer.drawIndexed(cubeIndexCount, 1, 0, 0, 0);
+    commandBuffer.drawIndexed(meshIndexCount, 1, 0, 0, 0);
     commandBuffer.endRendering();
 
-    transitionSwapchainImage(commandBuffer, vk::ImageMemoryBarrier2{
+    transitionImage(commandBuffer, vk::ImageMemoryBarrier2{
         .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
         .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
         .oldLayout = vk::ImageLayout::eColorAttachmentOptimal,
@@ -951,8 +1100,7 @@ void Rasterizer::recordCommandBuffer(const FrameResources& frame, std::uint32_t 
     commandBuffer.end();
 }
 
-void Rasterizer::transitionSwapchainImage(const vk::raii::CommandBuffer& commandBuffer,
-                                         const vk::ImageMemoryBarrier2& barrier)
+void Rasterizer::transitionImage(const vk::raii::CommandBuffer& commandBuffer, const vk::ImageMemoryBarrier2& barrier)
 {
     const vk::DependencyInfo dependencyInfo{
         .imageMemoryBarrierCount = 1,

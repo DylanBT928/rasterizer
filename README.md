@@ -9,11 +9,10 @@ A software rasterizer using Vulkan-Hpp RAII, C++23, and GLFW.
 nix develop
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
-./build/rasterizer/rasterizer
+./build/rasterizer/rasterizer <obj_files>
 ```
 
 Debug builds require `VK_LAYER_KHRONOS_validation` and print Vulkan warnings and errors to stderr. Otherwise, configure with `-DCMAKE_BUILD_TYPE=Release`.
-
 
 ## Keybinds
 
