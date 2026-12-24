@@ -44,6 +44,18 @@ Debug builds require `VK_LAYER_KHRONOS_validation` and print Vulkan warnings and
 
 ![cube](assets/progress/03%29%20cube.png)
 
+4. bunny
+
+![bunny](assets/progress/04%29%20bunny.png)
+
+5. bunny wireframe
+
+![bunny wireframe](assets/progress/05%29%20bunny%20wireframe.png)
+
+6. bunny flat shading
+
+![bunny flat shading](assets/progress/06%29%20bunny%20flat%20shading.png)
+
 </details>
 
 
