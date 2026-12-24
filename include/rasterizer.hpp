@@ -70,7 +70,7 @@ class Rasterizer
 
     GlfwGuard glfwGuard{};
     Window window{ width, height, "rasterizer" };
-    glm::vec3 cameraPosition{ 0.0f, 0.0f, 2.0f };
+    glm::vec3 cameraPosition{ 2.0f, 2.0f, 2.0f };
     float cameraYaw{};
     float cameraPitch{};
 
