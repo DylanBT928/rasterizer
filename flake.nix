@@ -19,6 +19,7 @@
           vulkan-tools
           vulkan-headers
           vulkan-loader
+          vulkan-memory-allocator
           vulkan-validation-layers
           glfw
           glm

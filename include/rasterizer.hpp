@@ -1,6 +1,7 @@
 #pragma once
 
 #include "glfw_guard.hpp"
+#include "gpu_memory.hpp"
 #include "window.hpp"
 
 #include <glm/vec3.hpp>
@@ -45,17 +46,12 @@ class Rasterizer
         std::optional<vk::FrontFace> frontFace{};
     };
 
-    struct AllocatedBuffer
-    {
-        vk::raii::DeviceMemory memory{ nullptr };
-        vk::raii::Buffer buffer{ nullptr };
-    };
-
     struct DepthAttachment
     {
-        vk::raii::DeviceMemory memory{ nullptr };
-        vk::raii::Image image{ nullptr };
-        vk::raii::ImageView view{ nullptr };
+        DepthAttachment() : image{}, view{ nullptr } {}
+
+        Image image;
+        vk::raii::ImageView view;
     };
 
     struct FrameResources
@@ -63,7 +59,7 @@ class Rasterizer
         vk::raii::CommandBuffer commandBuffer{ nullptr };
         vk::raii::Semaphore imageAvailable{ nullptr };
         vk::raii::Fence fence{ nullptr };
-        AllocatedBuffer cameraUniform{};
+        Buffer cameraUniform{};
         vk::raii::DescriptorSet cameraDescriptor{ nullptr };
         std::optional<DepthAttachment> depth{};
     };
@@ -95,17 +91,14 @@ class Rasterizer
     void createPipelineLayout();
     void createGraphicsPipelines();
 
-    vk::raii::DeviceMemory allocateMemory(const vk::MemoryRequirements& requirements,
-                                          vk::MemoryPropertyFlags properties) const;
-    AllocatedBuffer createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage,
-                                 vk::MemoryPropertyFlags properties) const;
+    Buffer createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage, VmaAllocationCreateFlags flags = 0) const;
     MeshRange appendModel(const char* path, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices) const;
     void createMeshBuffers(std::span<char* const> modelPaths);
     void createFrameResources();
     void createCameraDescriptors();
     void createPresentSemaphores();
     void updateCamera(float deltaSeconds);
-    void updateCameraUniform(const AllocatedBuffer& uniform) const;
+    void updateCameraUniform(const Buffer& uniform) const;
     bool drawFrame();
     void recordCommandBuffer(const FrameResources& frame, std::uint32_t imageIndex) const;
     static void transitionImage(const vk::raii::CommandBuffer& commandBuffer, const vk::ImageMemoryBarrier2& barrier);
@@ -119,6 +112,9 @@ class Rasterizer
     static constexpr int width{ 1920 };
     static constexpr int height{ 1080 };
     static constexpr int maxFramesInFlight{ 2 };
+    static constexpr VmaAllocationCreateFlags mappedUpload{
+        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT
+    };
 
     GlfwGuard glfwGuard{};
     Window window{ width, height, "rasterizer" };
@@ -134,6 +130,7 @@ class Rasterizer
 
     vk::raii::PhysicalDevice physicalDevice{ nullptr };
     vk::raii::Device device{ nullptr };
+    Allocator allocator{ nullptr, vmaDestroyAllocator };
 
     std::vector<const char*> requiredDeviceExtension{ vk::KHRSwapchainExtensionName };
     std::uint32_t graphicsQueueFamily{};
@@ -152,8 +149,8 @@ class Rasterizer
     vk::raii::Pipeline wireframePipeline{ nullptr };
     RenderMode renderMode{ RenderMode::Default };
 
-    AllocatedBuffer vertexBuffer{};
-    AllocatedBuffer indexBuffer{};
+    Buffer vertexBuffer{};
+    Buffer indexBuffer{};
     std::vector<MeshRange> meshes{};
     std::uint32_t meshIndexCount{};
     std::uint32_t wireframeIndexCount{};

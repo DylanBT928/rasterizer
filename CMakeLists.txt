@@ -5,6 +5,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 find_package(Vulkan REQUIRED)
+find_package(VulkanMemoryAllocator CONFIG REQUIRED)
 find_package(glfw3 REQUIRED)
 find_package(glm REQUIRED)
 find_package(tinyobjloader REQUIRED)
@@ -15,6 +16,7 @@ set(PROJECT_DIR "${CMAKE_BINARY_DIR}/${PROJECT_NAME}")
 
 add_executable(${PROJECT_NAME}
     src/main.cpp
+    src/gpu_memory.cpp
     src/glfw_guard.cpp
     src/rasterizer.cpp
     src/window.cpp
@@ -40,6 +42,7 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
 )
 target_link_libraries(${PROJECT_NAME} PRIVATE
     Vulkan::Vulkan
+    GPUOpen::VulkanMemoryAllocator
     glfw
     glm::glm
     tinyobjloader::tinyobjloader
