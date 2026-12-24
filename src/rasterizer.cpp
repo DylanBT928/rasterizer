@@ -554,7 +554,7 @@ void Rasterizer::createGraphicsPipeline()
             .stage = vk::ShaderStageFlagBits::eFragment, .module = *shaderModule, .pName = "fragMain" }
     };
 
-    // The vertex shader supplies the triangle's positions and colors.
+    // The vertex shader supplies the square's positions and colors.
     constexpr vk::PipelineVertexInputStateCreateInfo vertexInput{};
     constexpr vk::PipelineInputAssemblyStateCreateInfo inputAssembly{
         .topology = vk::PrimitiveTopology::eTriangleList,
@@ -771,7 +771,7 @@ void Rasterizer::recordCommandBuffer(const vk::raii::CommandBuffer& commandBuffe
     projection[1][1] *= -1.0f; // Vulkan's framebuffer Y points down.
     const auto viewProjection{ projection * view };
     commandBuffer.pushConstants<glm::mat4>(*pipelineLayout, vk::ShaderStageFlagBits::eVertex, 0, viewProjection);
-    commandBuffer.draw(3, 1, 0, 0);
+    commandBuffer.draw(6, 1, 0, 0);
     commandBuffer.endRendering();
 
     transitionSwapchainImage(commandBuffer, vk::ImageMemoryBarrier2{

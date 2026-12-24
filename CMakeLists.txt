@@ -47,8 +47,8 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 
 set(SHADERS_DIR "${PROJECT_DIR}/shaders")
 set(SHADER_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
-set(SHADER_SOURCE "${SHADER_SOURCE_DIR}/triangle.slang")
-set(SHADER_BINARY "${SHADERS_DIR}/triangle.spv")
+set(SHADER_SOURCE "${SHADER_SOURCE_DIR}/square.slang")
+set(SHADER_BINARY "${SHADERS_DIR}/square.spv")
 
 add_custom_command(
     OUTPUT "${SHADER_BINARY}"
@@ -63,7 +63,7 @@ add_custom_command(
         -entry fragMain
         -o "${SHADER_BINARY}"
     DEPENDS "${SHADER_SOURCE}" "${SHADER_SOURCE_DIR}/camera.slang"
-    COMMENT "Compiling triangle shaders"
+    COMMENT "Compiling square shaders"
     VERBATIM
 )
 add_custom_target(rasterizer_shaders DEPENDS "${SHADER_BINARY}")
