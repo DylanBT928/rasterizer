@@ -2,7 +2,8 @@
 
 A software rasterizer using Vulkan-Hpp RAII, C++23, and GLFW.
 
-## Build and run
+
+## Build and Run
 
 ```sh
 nix develop
@@ -12,6 +13,19 @@ cmake --build build
 ```
 
 Debug builds require `VK_LAYER_KHRONOS_validation` and print Vulkan warnings and errors to stderr. Otherwise, configure with `-DCMAKE_BUILD_TYPE=Release`.
+
+
+## Keybinds
+
+| Key | Action |
+| --- | --- |
+| `WASD` | Movement |
+| Arrow keys | Look around |
+| `Space` | Fly up |
+| `Ctrl` | Fly down |
+| `F11` | Toggle borderless fullscreen |
+| `Q` | Quit |
+
 
 ## Progress
 
@@ -27,6 +41,7 @@ Debug builds require `VK_LAYER_KHRONOS_validation` and print Vulkan warnings and
 ![square](assets/progress/02%29%20square.png)
 
 </details>
+
 
 ## License
 
