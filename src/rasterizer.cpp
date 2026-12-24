@@ -25,6 +25,7 @@
 #include <memory>
 #include <optional>
 #include <print>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -733,9 +734,7 @@ Buffer Rasterizer::createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage,
 
 vk::raii::CommandBuffer Rasterizer::beginUpload() const
 {
-    auto commands{ device.allocateCommandBuffers({
-        .commandPool = *commandPool, .level = vk::CommandBufferLevel::ePrimary, .commandBufferCount = 1
-    }) };
+    auto commands{ device.allocateCommandBuffers({ .commandPool = *commandPool, .level = vk::CommandBufferLevel::ePrimary, .commandBufferCount = 1 }) };
     auto upload{ std::move(commands.front()) };
     upload.begin({ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
     return upload;
@@ -750,7 +749,8 @@ void Rasterizer::finishUpload(const vk::raii::CommandBuffer& upload) const
 }
 
 Rasterizer::MeshRange Rasterizer::appendModel(const char* path, std::vector<Vertex>& vertices,
-                                              std::vector<std::uint32_t>& indices) const
+                                              std::vector<std::uint32_t>& indices,
+                                              std::vector<std::uint32_t>& wireframeIndices) const
 {
     tinyobj::attrib_t attributes{};
     std::vector<tinyobj::shape_t> shapes{};
@@ -804,6 +804,7 @@ Rasterizer::MeshRange Rasterizer::appendModel(const char* path, std::vector<Vert
     const auto firstIndex{ indices.size() };
     // obj position can have different UVs on either side of a seam
     std::map<std::pair<int, int>, std::uint32_t> verticesByIndex{};
+    std::set<std::pair<int, int>> wireframeEdges{};
     for (const auto& shape : shapes)
     {
         const auto& mesh{ shape.mesh };
@@ -837,6 +838,7 @@ Rasterizer::MeshRange Rasterizer::appendModel(const char* path, std::vector<Vert
             }
 
             // partially mapped triangle uses vertex colors for all three corners
+            const auto triangleStart{ indices.size() };
             for (const auto& index : triangle)
             {
                 const int uvIndex{ textured ? index.texcoord_index : -1 };
@@ -871,6 +873,18 @@ Rasterizer::MeshRange Rasterizer::appendModel(const char* path, std::vector<Vert
                 }
                 indices.push_back(entry->second);
             }
+
+            // key each undirected edge by obj positions so UV splits are not duplicated
+            for (std::size_t corner{}; corner < triangle.size(); ++corner)
+            {
+                const auto next{ (corner + 1) % triangle.size() };
+                const auto [low, high]{ std::minmax(triangle[corner].vertex_index, triangle[next].vertex_index) };
+                if (wireframeEdges.emplace(low, high).second)
+                {
+                    wireframeIndices.push_back(indices[triangleStart + corner]);
+                    wireframeIndices.push_back(indices[triangleStart + next]);
+                }
+            }
         }
     }
     if (indices.size() == firstIndex)
@@ -904,34 +918,27 @@ void Rasterizer::createMeshBuffers(std::span<char* const> modelPaths)
 {
     std::vector<Vertex> vertices{};
     std::vector<std::uint32_t> indices{};
+    std::vector<std::uint32_t> wireframeIndices{};
     for (const auto* path : modelPaths)
     {
-        meshes.push_back(appendModel(path, vertices, indices));
+        meshes.push_back(appendModel(path, vertices, indices, wireframeIndices));
     }
-    if (indices.size() > std::numeric_limits<std::uint32_t>::max() / 3)
+    if (wireframeIndices.size() > std::numeric_limits<std::uint32_t>::max() - indices.size())
     {
         throw std::runtime_error("mesh exceeds the combined triangle and wireframe index limit");
     }
     const auto vertexBytes{ vertices.size() * sizeof(Vertex) };
     meshIndexCount = static_cast<std::uint32_t>(indices.size());
-    wireframeIndexCount = 2 * meshIndexCount;
+    wireframeIndexCount = static_cast<std::uint32_t>(wireframeIndices.size());
     const auto triangleBytes{ indices.size() * sizeof(indices[0]) };
-    const auto indexBytes{ triangleBytes * 3 };
+    const auto wireframeBytes{ wireframeIndices.size() * sizeof(wireframeIndices[0]) };
+    const auto indexBytes{ triangleBytes + wireframeBytes };
 
     const auto staging{ createBuffer(vertexBytes + indexBytes, vk::BufferUsageFlagBits::eTransferSrc, mappedUpload) };
     auto* data{ static_cast<std::byte*>(staging.mappedData()) };
     std::memcpy(data, vertices.data(), vertexBytes);
     std::memcpy(data + vertexBytes, indices.data(), triangleBytes);
-    auto* edgeData{ data + vertexBytes + triangleBytes };
-    for (std::size_t i{}; i < indices.size(); i += 3)
-    {
-        const auto a{ indices[i] };
-        const auto b{ indices[i + 1] };
-        const auto c{ indices[i + 2] };
-        const std::array edges{ a, b, b, c, c, a };
-        std::memcpy(edgeData, edges.data(), edges.size() * sizeof(edges[0]));
-        edgeData += edges.size() * sizeof(edges[0]);
-    }
+    std::memcpy(data + vertexBytes + triangleBytes, wireframeIndices.data(), wireframeBytes);
     staging.flush();
 
     vertexBuffer = createBuffer(vertexBytes, vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eVertexBuffer);
@@ -994,66 +1001,53 @@ void Rasterizer::createTexture()
     constexpr auto transferLayout{ vk::ImageLayout::eTransferDstOptimal };
     constexpr auto sampledLayout{ vk::ImageLayout::eShaderReadOnlyOptimal };
     const auto upload{ beginUpload() };
-    transitionImage(upload, {
-        .dstStageMask = vk::PipelineStageFlagBits2::eCopy,
-        .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
-        .oldLayout = vk::ImageLayout::eUndefined,
-        .newLayout = transferLayout,
-        .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
-        .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
-        .image = textureImage.get(),
-        .subresourceRange = colorRange
-    });
-    upload.copyBufferToImage(staging.get(), textureImage.get(), transferLayout, vk::BufferImageCopy{
-        .imageSubresource = { .aspectMask = vk::ImageAspectFlagBits::eColor, .layerCount = 1 }, .imageExtent = extent
-    });
-    transitionImage(upload, {
-        .srcStageMask = vk::PipelineStageFlagBits2::eCopy,
-        .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
-        .dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader,
-        .dstAccessMask = vk::AccessFlagBits2::eShaderSampledRead,
-        .oldLayout = transferLayout,
-        .newLayout = sampledLayout,
-        .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
-        .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
-        .image = textureImage.get(),
-        .subresourceRange = colorRange
-    });
+    transitionImage(upload, { .dstStageMask = vk::PipelineStageFlagBits2::eCopy,
+                              .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                              .oldLayout = vk::ImageLayout::eUndefined,
+                              .newLayout = transferLayout,
+                              .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
+                              .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
+                              .image = textureImage.get(),
+                              .subresourceRange = colorRange });
+    upload.copyBufferToImage(staging.get(), textureImage.get(), transferLayout, vk::BufferImageCopy{ .imageSubresource = { .aspectMask = vk::ImageAspectFlagBits::eColor, .layerCount = 1 }, .imageExtent = extent });
+    transitionImage(upload, { .srcStageMask = vk::PipelineStageFlagBits2::eCopy,
+                              .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                              .dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader,
+                              .dstAccessMask = vk::AccessFlagBits2::eShaderSampledRead,
+                              .oldLayout = transferLayout,
+                              .newLayout = sampledLayout,
+                              .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
+                              .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
+                              .image = textureImage.get(),
+                              .subresourceRange = colorRange });
     finishUpload(upload);
 
-    textureView = device.createImageView({ .image = textureImage.get(), .viewType = vk::ImageViewType::e2D,
-                                           .format = format, .subresourceRange = colorRange });
-    textureSampler = device.createSampler({
-        .magFilter = vk::Filter::eNearest,
-        .minFilter = vk::Filter::eNearest,
-        .mipmapMode = vk::SamplerMipmapMode::eNearest,
-        .addressModeU = vk::SamplerAddressMode::eRepeat,
-        .addressModeV = vk::SamplerAddressMode::eRepeat
-    });
+    textureView = device.createImageView({ .image = textureImage.get(), .viewType = vk::ImageViewType::e2D, .format = format, .subresourceRange = colorRange });
+    textureSampler = device.createSampler({ .magFilter = vk::Filter::eNearest,
+                                            .minFilter = vk::Filter::eNearest,
+                                            .mipmapMode = vk::SamplerMipmapMode::eNearest,
+                                            .addressModeU = vk::SamplerAddressMode::eRepeat,
+                                            .addressModeV = vk::SamplerAddressMode::eRepeat });
 
     constexpr vk::DescriptorPoolSize poolSize{
         .type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = 1
     };
-    textureDescriptorPool = device.createDescriptorPool({
-        .flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
-        .maxSets = 1,
-        .poolSizeCount = 1,
-        .pPoolSizes = &poolSize
-    });
-    auto sets{ device.allocateDescriptorSets({
-        .descriptorPool = *textureDescriptorPool, .descriptorSetCount = 1, .pSetLayouts = &*textureDescriptorLayout
-    }) };
+    textureDescriptorPool = device.createDescriptorPool({ .flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
+                                                          .maxSets = 1,
+                                                          .poolSizeCount = 1,
+                                                          .pPoolSizes = &poolSize });
+    auto sets{ device.allocateDescriptorSets({ .descriptorPool = *textureDescriptorPool, .descriptorSetCount = 1, .pSetLayouts = &*textureDescriptorLayout }) };
     textureDescriptor = std::move(sets.front());
     const vk::DescriptorImageInfo imageInfo{
         .sampler = *textureSampler, .imageView = *textureView, .imageLayout = sampledLayout
     };
     device.updateDescriptorSets(vk::WriteDescriptorSet{
-        .dstSet = *textureDescriptor,
-        .dstBinding = 0,
-        .descriptorCount = 1,
-        .descriptorType = vk::DescriptorType::eCombinedImageSampler,
-        .pImageInfo = &imageInfo
-    }, {});
+                                    .dstSet = *textureDescriptor,
+                                    .dstBinding = 0,
+                                    .descriptorCount = 1,
+                                    .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                    .pImageInfo = &imageInfo },
+                                {});
 }
 
 void Rasterizer::createFrameResources()

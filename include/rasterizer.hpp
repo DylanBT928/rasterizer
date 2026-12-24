@@ -51,7 +51,9 @@ class Rasterizer
 
     struct DepthAttachment
     {
-        DepthAttachment() : image{}, view{ nullptr } {}
+        DepthAttachment() : image{}, view{ nullptr }
+        {
+        }
 
         Image image;
         vk::raii::ImageView view;
@@ -97,7 +99,8 @@ class Rasterizer
     Buffer createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage, VmaAllocationCreateFlags flags = 0) const;
     vk::raii::CommandBuffer beginUpload() const;
     void finishUpload(const vk::raii::CommandBuffer& upload) const;
-    MeshRange appendModel(const char* path, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices) const;
+    MeshRange appendModel(const char* path, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices,
+                          std::vector<std::uint32_t>& wireframeIndices) const;
     void createMeshBuffers(std::span<char* const> modelPaths);
     void createTexture();
     void createFrameResources();
