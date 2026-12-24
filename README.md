@@ -18,6 +18,7 @@ cmake --build build
 
 Debug builds require `VK_LAYER_KHRONOS_validation` and print Vulkan warnings and errors to stderr. Otherwise, configure with `-DCMAKE_BUILD_TYPE=Release`.
 
+
 ## Keybinds
 
 | Key | Action |
@@ -59,6 +60,10 @@ Debug builds require `VK_LAYER_KHRONOS_validation` and print Vulkan warnings and
 6. bunny flat shading
 
 ![bunny flat shading](assets/progress/06%29%20bunny%20flat%20shading.png)
+
+7. kitty cube
+
+![kitty cube](assets/progress/07%29%20kitty%20cube.png)
 
 </details>
 

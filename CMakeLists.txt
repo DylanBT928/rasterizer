@@ -19,6 +19,7 @@ add_executable(${PROJECT_NAME}
     src/gpu_memory.cpp
     src/glfw_guard.cpp
     src/rasterizer.cpp
+    src/stb_image.cpp
     src/window.cpp
 )
 set_target_properties(${PROJECT_NAME} PROPERTIES
@@ -74,3 +75,7 @@ add_custom_command(
 add_custom_target(rasterizer_shaders DEPENDS "${SHADER_BINARY}")
 add_dependencies(${PROJECT_NAME} rasterizer_shaders)
 target_compile_definitions(${PROJECT_NAME} PRIVATE "RASTERIZER_SHADER_PATH=\"${SHADER_BINARY}\"")
+
+set(CUBE_TEXTURE "${PROJECT_DIR}/textures/kitty.jpg")
+configure_file(assets/textures/kitty.jpg "${CUBE_TEXTURE}" COPYONLY)
+target_compile_definitions(${PROJECT_NAME} PRIVATE "RASTERIZER_TEXTURE_PATH=\"${CUBE_TEXTURE}\"")

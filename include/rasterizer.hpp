@@ -4,6 +4,7 @@
 #include "gpu_memory.hpp"
 #include "window.hpp"
 
+#include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <vulkan/vulkan_raii.hpp>
 
@@ -37,6 +38,8 @@ class Rasterizer
     {
         glm::vec3 position;
         glm::vec3 color;
+        glm::vec2 uv;
+        std::uint32_t textured;
     };
 
     struct MeshRange
@@ -92,8 +95,11 @@ class Rasterizer
     void createGraphicsPipelines();
 
     Buffer createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage, VmaAllocationCreateFlags flags = 0) const;
+    vk::raii::CommandBuffer beginUpload() const;
+    void finishUpload(const vk::raii::CommandBuffer& upload) const;
     MeshRange appendModel(const char* path, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices) const;
     void createMeshBuffers(std::span<char* const> modelPaths);
+    void createTexture();
     void createFrameResources();
     void createCameraDescriptors();
     void createPresentSemaphores();
@@ -144,6 +150,7 @@ class Rasterizer
     std::vector<vk::raii::ImageView> swapchainImageViews{};
 
     vk::raii::DescriptorSetLayout cameraDescriptorLayout{ nullptr };
+    vk::raii::DescriptorSetLayout textureDescriptorLayout{ nullptr };
     vk::raii::PipelineLayout pipelineLayout{ nullptr };
     vk::raii::Pipeline graphicsPipeline{ nullptr };
     vk::raii::Pipeline wireframePipeline{ nullptr };
@@ -156,6 +163,11 @@ class Rasterizer
     std::uint32_t wireframeIndexCount{};
 
     vk::raii::CommandPool commandPool{ nullptr };
+    Image textureImage{};
+    vk::raii::ImageView textureView{ nullptr };
+    vk::raii::Sampler textureSampler{ nullptr };
+    vk::raii::DescriptorPool textureDescriptorPool{ nullptr };
+    vk::raii::DescriptorSet textureDescriptor{ nullptr };
     vk::raii::DescriptorPool cameraDescriptorPool{ nullptr };
     std::array<FrameResources, maxFramesInFlight> frames{};
     int currentFrame{};

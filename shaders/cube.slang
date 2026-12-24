@@ -1,9 +1,13 @@
 import camera;
 
+[[vk::binding(0, 1)]] Sampler2D colorTexture;
+
 struct VertexInput
 {
     [[vk::location(0)]] float3 position : POSITION;
     [[vk::location(1)]] float3 color : COLOR0;
+    [[vk::location(2)]] float2 uv : TEXCOORD0;
+    [[vk::location(3)]] uint textured : TEXCOORD1;
 };
 
 struct VertexOutput
@@ -11,6 +15,8 @@ struct VertexOutput
     float4 position : SV_Position;
     nointerpolation float3 color : COLOR0;
     float3 worldPosition : TEXCOORD0;
+    float2 uv : TEXCOORD1;
+    nointerpolation uint textured : TEXCOORD2;
 };
 
 [shader("vertex")]
@@ -20,6 +26,8 @@ VertexOutput vertMain(VertexInput input)
     output.position = worldToClip(input.position);
     output.color = input.color;
     output.worldPosition = input.position;
+    output.uv = input.uv;
+    output.textured = input.textured;
     return output;
 }
 
@@ -27,6 +35,10 @@ VertexOutput vertMain(VertexInput input)
 float4 fragMain(VertexOutput input) : SV_Target0
 {
     float3 normal = cross(ddy(input.worldPosition), ddx(input.worldPosition));
+    if (input.textured != 0)
+    {
+        return colorTexture.SampleLevel(input.uv, 0.0);
+    }
     float normalLengthSquared = dot(normal, normal);
     float diffuse = 0.0;
     if (normalLengthSquared > 0.0)

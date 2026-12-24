@@ -6,6 +6,7 @@
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/geometric.hpp>
 #include <glm/trigonometric.hpp>
+#include <stb_image.h>
 #include <tiny_obj_loader.h>
 #include <vulkan/vulkan_raii.hpp>
 
@@ -21,6 +22,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <print>
 #include <stdexcept>
@@ -123,6 +125,7 @@ void Rasterizer::initVulkan(std::span<char* const> modelPaths)
     createGraphicsPipelines();
     createFrameResources();
     createMeshBuffers(modelPaths);
+    createTexture();
     createCameraDescriptors();
 }
 
@@ -612,8 +615,16 @@ void Rasterizer::createPipelineLayout()
     };
     cameraDescriptorLayout = device.createDescriptorSetLayout({ .bindingCount = 1,
                                                                 .pBindings = &cameraBinding });
-    pipelineLayout = device.createPipelineLayout({ .setLayoutCount = 1,
-                                                   .pSetLayouts = &*cameraDescriptorLayout });
+    constexpr vk::DescriptorSetLayoutBinding textureBinding{
+        .binding = 0,
+        .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+        .descriptorCount = 1,
+        .stageFlags = vk::ShaderStageFlagBits::eFragment
+    };
+    textureDescriptorLayout = device.createDescriptorSetLayout({ .bindingCount = 1, .pBindings = &textureBinding });
+    const std::array layouts{ *cameraDescriptorLayout, *textureDescriptorLayout };
+    pipelineLayout = device.createPipelineLayout({ .setLayoutCount = static_cast<std::uint32_t>(layouts.size()),
+                                                   .pSetLayouts = layouts.data() });
 }
 
 void Rasterizer::createGraphicsPipelines()
@@ -633,7 +644,11 @@ void Rasterizer::createGraphicsPipelines()
         vk::VertexInputAttributeDescription{
             .location = 0, .binding = 0, .format = vk::Format::eR32G32B32Sfloat, .offset = offsetof(Vertex, position) },
         vk::VertexInputAttributeDescription{
-            .location = 1, .binding = 0, .format = vk::Format::eR32G32B32Sfloat, .offset = offsetof(Vertex, color) }
+            .location = 1, .binding = 0, .format = vk::Format::eR32G32B32Sfloat, .offset = offsetof(Vertex, color) },
+        vk::VertexInputAttributeDescription{
+            .location = 2, .binding = 0, .format = vk::Format::eR32G32Sfloat, .offset = offsetof(Vertex, uv) },
+        vk::VertexInputAttributeDescription{
+            .location = 3, .binding = 0, .format = vk::Format::eR32Uint, .offset = offsetof(Vertex, textured) }
     };
     vk::PipelineVertexInputStateCreateInfo vertexInput{
         .vertexBindingDescriptionCount = 1,
@@ -716,6 +731,24 @@ Buffer Rasterizer::createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage,
     return { allocator.get(), { .size = size, .usage = usage, .sharingMode = vk::SharingMode::eExclusive }, allocationInfo };
 }
 
+vk::raii::CommandBuffer Rasterizer::beginUpload() const
+{
+    auto commands{ device.allocateCommandBuffers({
+        .commandPool = *commandPool, .level = vk::CommandBufferLevel::ePrimary, .commandBufferCount = 1
+    }) };
+    auto upload{ std::move(commands.front()) };
+    upload.begin({ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
+    return upload;
+}
+
+void Rasterizer::finishUpload(const vk::raii::CommandBuffer& upload) const
+{
+    upload.end();
+    const vk::CommandBufferSubmitInfo commandInfo{ .commandBuffer = *upload };
+    graphicsQueue.submit2(vk::SubmitInfo2{ .commandBufferInfoCount = 1, .pCommandBufferInfos = &commandInfo });
+    graphicsQueue.waitIdle(); // Keep the staging buffer alive until the copy completes.
+}
+
 Rasterizer::MeshRange Rasterizer::appendModel(const char* path, std::vector<Vertex>& vertices,
                                               std::vector<std::uint32_t>& indices) const
 {
@@ -727,77 +760,122 @@ Rasterizer::MeshRange Rasterizer::appendModel(const char* path, std::vector<Vert
     const auto materialDirectory{ std::filesystem::path(path).parent_path().string() };
     if (tinyobj::LoadObj(&attributes, &shapes, &materials, &warning, &error, path, materialDirectory.c_str()) == false)
     {
-        throw std::runtime_error(std::format("failed to load OBJ '{}': {}", path, error));
+        throw std::runtime_error(std::format("failed to load obj '{}': {}", path, error));
     }
     if (warning.empty() == false)
     {
-        std::print(stderr, "OBJ warning ({}): {}\n", path, warning);
+        std::print(stderr, "obj warning ({}): {}\n", path, warning);
     }
 
     const auto vertexCount{ attributes.vertices.size() / 3 };
-    const auto firstVertex{ vertices.size() };
+    const auto texcoordCount{ attributes.texcoords.size() / 2 };
     constexpr auto maxCount{ std::numeric_limits<std::uint32_t>::max() };
-    if (vertexCount == 0 || vertexCount > maxCount - firstVertex)
+    if (vertexCount == 0)
     {
-        throw std::runtime_error(std::format("OBJ '{}' has no vertices or exceeds the vertex limit", path));
+        throw std::runtime_error(std::format("obj '{}' has no vertices", path));
     }
+    const auto positionAt{ [&attributes](std::size_t index)
+                           {
+                               const auto base{ 3 * index };
+                               return glm::vec3{ attributes.vertices[base], attributes.vertices[base + 1],
+                                                 attributes.vertices[base + 2] };
+                           } };
     auto lower{ glm::vec3(std::numeric_limits<float>::max()) };
     auto upper{ glm::vec3(std::numeric_limits<float>::lowest()) };
     for (std::size_t i{}; i < vertexCount; ++i)
     {
-        const auto base{ 3 * i };
-        const glm::vec3 position{ attributes.vertices[base], attributes.vertices[base + 1], attributes.vertices[base + 2] };
+        const auto position{ positionAt(i) };
         if (std::isfinite(position.x) == false || std::isfinite(position.y) == false || std::isfinite(position.z) == false)
         {
-            throw std::runtime_error(std::format("OBJ '{}' has a non-finite vertex position", path));
+            throw std::runtime_error(std::format("obj '{}' has a non-finite vertex position", path));
         }
         lower = glm::min(lower, position);
         upper = glm::max(upper, position);
-        glm::vec3 color{ 1.0f };
-        if (attributes.colors.size() == attributes.vertices.size())
-        {
-            color = { attributes.colors[base], attributes.colors[base + 1], attributes.colors[base + 2] };
-        }
-        vertices.push_back({ position, color });
     }
 
     const auto extent{ upper - lower };
     const auto longestSide{ std::max({ extent.x, extent.y, extent.z }) };
     if (longestSide <= 0.0f || std::isfinite(longestSide) == false)
     {
-        throw std::runtime_error(std::format("OBJ '{}' has unsupported bounds", path));
+        throw std::runtime_error(std::format("obj '{}' has unsupported bounds", path));
     }
     const auto center{ lower + extent * 0.5f };
-    for (std::size_t i{ firstVertex }; i < vertices.size(); ++i)
-    {
-        vertices[i].position = (vertices[i].position - center) / longestSide;
-    }
 
     const auto firstIndex{ indices.size() };
+    // obj position can have different UVs on either side of a seam
+    std::map<std::pair<int, int>, std::uint32_t> verticesByIndex{};
     for (const auto& shape : shapes)
     {
         const auto& mesh{ shape.mesh };
         if (std::ranges::any_of(mesh.num_face_vertices, [](auto count)
                                 { return count != 3; }))
         {
-            throw std::runtime_error(std::format("OBJ '{}' contains a face that could not be triangulated", path));
+            throw std::runtime_error(std::format("obj '{}' contains a face that could not be triangulated", path));
         }
         if (mesh.indices.size() > maxCount - indices.size())
         {
-            throw std::runtime_error(std::format("OBJ '{}' exceeds the index limit", path));
+            throw std::runtime_error(std::format("obj '{}' exceeds the index limit", path));
         }
-        for (const auto& index : mesh.indices)
+        for (std::size_t i{}; i < mesh.indices.size(); i += 3)
         {
-            if (index.vertex_index < 0 || static_cast<std::size_t>(index.vertex_index) >= vertexCount)
+            const std::span triangle{ mesh.indices.data() + i, 3 };
+            bool textured{ true };
+            for (const auto& index : triangle)
             {
-                throw std::runtime_error(std::format("OBJ '{}' references an invalid vertex", path));
+                if (index.vertex_index < 0 || static_cast<std::size_t>(index.vertex_index) >= vertexCount)
+                {
+                    throw std::runtime_error(std::format("obj '{}' references an invalid vertex", path));
+                }
+                if (index.texcoord_index == -1)
+                {
+                    textured = false;
+                }
+                else if (index.texcoord_index < 0 || static_cast<std::size_t>(index.texcoord_index) >= texcoordCount)
+                {
+                    throw std::runtime_error(std::format("obj '{}' references an invalid texture coordinate", path));
+                }
             }
-            indices.push_back(static_cast<std::uint32_t>(firstVertex + static_cast<std::size_t>(index.vertex_index)));
+
+            // partially mapped triangle uses vertex colors for all three corners
+            for (const auto& index : triangle)
+            {
+                const int uvIndex{ textured ? index.texcoord_index : -1 };
+                const auto [entry, inserted]{ verticesByIndex.try_emplace(
+                    std::pair{ index.vertex_index, uvIndex }, static_cast<std::uint32_t>(vertices.size())) };
+                if (inserted)
+                {
+                    if (vertices.size() >= maxCount)
+                    {
+                        throw std::runtime_error(std::format("obj '{}' exceeds the vertex limit", path));
+                    }
+                    const auto positionIndex{ static_cast<std::size_t>(index.vertex_index) };
+                    glm::vec3 color{ 1.0f };
+                    if (attributes.colors.size() == attributes.vertices.size())
+                    {
+                        const auto base{ 3 * positionIndex };
+                        color = { attributes.colors[base], attributes.colors[base + 1], attributes.colors[base + 2] };
+                    }
+                    glm::vec2 uv{ 0.0f };
+                    if (textured)
+                    {
+                        const auto base{ 2 * static_cast<std::size_t>(uvIndex) };
+                        // obj v starts at the bottom and stb_image decodes the top row first
+                        uv = { attributes.texcoords[base], 1.0f - attributes.texcoords[base + 1] };
+                        if (std::isfinite(uv.x) == false || std::isfinite(uv.y) == false)
+                        {
+                            throw std::runtime_error(std::format("obj '{}' has a nonfinite texture coordinate", path));
+                        }
+                    }
+                    vertices.push_back({ (positionAt(positionIndex) - center) / longestSide, color, uv,
+                                         static_cast<std::uint32_t>(textured) });
+                }
+                indices.push_back(entry->second);
+            }
         }
     }
     if (indices.size() == firstIndex)
     {
-        throw std::runtime_error(std::format("OBJ '{}' has no faces", path));
+        throw std::runtime_error(std::format("obj '{}' has no faces", path));
     }
 
     // signed volume identifies the global winding of a consistently oriented shell
@@ -859,9 +937,7 @@ void Rasterizer::createMeshBuffers(std::span<char* const> modelPaths)
     vertexBuffer = createBuffer(vertexBytes, vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eVertexBuffer);
     indexBuffer = createBuffer(indexBytes, vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eIndexBuffer);
 
-    const auto commands{ device.allocateCommandBuffers({ .commandPool = *commandPool, .level = vk::CommandBufferLevel::ePrimary, .commandBufferCount = 1 }) };
-    const auto& upload{ commands.front() };
-    upload.begin({ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
+    const auto upload{ beginUpload() };
     upload.copyBuffer(staging.get(), vertexBuffer.get(), vk::BufferCopy{ .size = vertexBytes });
     upload.copyBuffer(staging.get(), indexBuffer.get(), vk::BufferCopy{ .srcOffset = vertexBytes, .size = indexBytes });
 
@@ -872,11 +948,112 @@ void Rasterizer::createMeshBuffers(std::span<char* const> modelPaths)
         .dstAccessMask = vk::AccessFlagBits2::eVertexAttributeRead | vk::AccessFlagBits2::eIndexRead
     };
     upload.pipelineBarrier2({ .memoryBarrierCount = 1, .pMemoryBarriers = &inputBarrier });
-    upload.end();
+    finishUpload(upload);
+}
 
-    const vk::CommandBufferSubmitInfo commandInfo{ .commandBuffer = *upload };
-    graphicsQueue.submit2(vk::SubmitInfo2{ .commandBufferInfoCount = 1, .pCommandBufferInfos = &commandInfo });
-    graphicsQueue.waitIdle(); // The staging buffer is only needed during this upload.
+void Rasterizer::createTexture()
+{
+    int imageWidth{}, imageHeight{};
+    const std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels{
+        stbi_load(RASTERIZER_TEXTURE_PATH, &imageWidth, &imageHeight, nullptr, STBI_rgb_alpha), stbi_image_free
+    };
+    if (pixels == nullptr)
+    {
+        throw std::runtime_error(std::format("failed to decode texture '{}': {}", RASTERIZER_TEXTURE_PATH,
+                                             stbi_failure_reason()));
+    }
+    const auto maxDimension{ physicalDevice.getProperties().limits.maxImageDimension2D };
+    if (imageWidth <= 0 || imageHeight <= 0 ||
+        static_cast<std::uint32_t>(imageWidth) > maxDimension || static_cast<std::uint32_t>(imageHeight) > maxDimension)
+    {
+        throw std::runtime_error(std::format("unsupported dimensions for texture '{}'", RASTERIZER_TEXTURE_PATH));
+    }
+    const auto byteCount{ static_cast<std::size_t>(imageWidth) * imageHeight * STBI_rgb_alpha };
+    const auto staging{ createBuffer(byteCount, vk::BufferUsageFlagBits::eTransferSrc, mappedUpload) };
+    std::memcpy(staging.mappedData(), pixels.get(), byteCount);
+    staging.flush();
+
+    constexpr auto format{ vk::Format::eR8G8B8A8Srgb };
+    const vk::Extent3D extent{ static_cast<std::uint32_t>(imageWidth), static_cast<std::uint32_t>(imageHeight), 1 };
+    constexpr vk::ImageSubresourceRange colorRange{
+        .aspectMask = vk::ImageAspectFlagBits::eColor, .levelCount = 1, .layerCount = 1
+    };
+    VmaAllocationCreateInfo allocationInfo{};
+    allocationInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    textureImage = Image{ allocator.get(),
+                          { .imageType = vk::ImageType::e2D,
+                            .format = format,
+                            .extent = extent,
+                            .mipLevels = 1,
+                            .arrayLayers = 1,
+                            .samples = vk::SampleCountFlagBits::e1,
+                            .tiling = vk::ImageTiling::eOptimal,
+                            .usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled },
+                          allocationInfo };
+
+    constexpr auto transferLayout{ vk::ImageLayout::eTransferDstOptimal };
+    constexpr auto sampledLayout{ vk::ImageLayout::eShaderReadOnlyOptimal };
+    const auto upload{ beginUpload() };
+    transitionImage(upload, {
+        .dstStageMask = vk::PipelineStageFlagBits2::eCopy,
+        .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+        .oldLayout = vk::ImageLayout::eUndefined,
+        .newLayout = transferLayout,
+        .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
+        .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
+        .image = textureImage.get(),
+        .subresourceRange = colorRange
+    });
+    upload.copyBufferToImage(staging.get(), textureImage.get(), transferLayout, vk::BufferImageCopy{
+        .imageSubresource = { .aspectMask = vk::ImageAspectFlagBits::eColor, .layerCount = 1 }, .imageExtent = extent
+    });
+    transitionImage(upload, {
+        .srcStageMask = vk::PipelineStageFlagBits2::eCopy,
+        .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader,
+        .dstAccessMask = vk::AccessFlagBits2::eShaderSampledRead,
+        .oldLayout = transferLayout,
+        .newLayout = sampledLayout,
+        .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
+        .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
+        .image = textureImage.get(),
+        .subresourceRange = colorRange
+    });
+    finishUpload(upload);
+
+    textureView = device.createImageView({ .image = textureImage.get(), .viewType = vk::ImageViewType::e2D,
+                                           .format = format, .subresourceRange = colorRange });
+    textureSampler = device.createSampler({
+        .magFilter = vk::Filter::eNearest,
+        .minFilter = vk::Filter::eNearest,
+        .mipmapMode = vk::SamplerMipmapMode::eNearest,
+        .addressModeU = vk::SamplerAddressMode::eRepeat,
+        .addressModeV = vk::SamplerAddressMode::eRepeat
+    });
+
+    constexpr vk::DescriptorPoolSize poolSize{
+        .type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = 1
+    };
+    textureDescriptorPool = device.createDescriptorPool({
+        .flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
+        .maxSets = 1,
+        .poolSizeCount = 1,
+        .pPoolSizes = &poolSize
+    });
+    auto sets{ device.allocateDescriptorSets({
+        .descriptorPool = *textureDescriptorPool, .descriptorSetCount = 1, .pSetLayouts = &*textureDescriptorLayout
+    }) };
+    textureDescriptor = std::move(sets.front());
+    const vk::DescriptorImageInfo imageInfo{
+        .sampler = *textureSampler, .imageView = *textureView, .imageLayout = sampledLayout
+    };
+    device.updateDescriptorSets(vk::WriteDescriptorSet{
+        .dstSet = *textureDescriptor,
+        .dstBinding = 0,
+        .descriptorCount = 1,
+        .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+        .pImageInfo = &imageInfo
+    }, {});
 }
 
 void Rasterizer::createFrameResources()
@@ -1108,6 +1285,7 @@ void Rasterizer::recordCommandBuffer(const FrameResources& frame, std::uint32_t 
     }
     else
     {
+        commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 1, *textureDescriptor, {});
         for (const auto& mesh : meshes)
         {
             commandBuffer.setCullMode(mesh.frontFace ? vk::CullModeFlagBits::eBack : vk::CullModeFlagBits::eNone);
