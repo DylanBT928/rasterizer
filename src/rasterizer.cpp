@@ -47,6 +47,10 @@ void Rasterizer::run()
             window.pollEvents();
             if (window.shouldClose() == false)
             {
+                if (window.consumeRenderModeToggle())
+                {
+                    renderMode = renderMode == RenderMode::Default ? RenderMode::Wireframe : RenderMode::Default;
+                }
                 const auto now{ std::chrono::steady_clock::now() };
                 const auto elapsed{ std::chrono::duration<float>(now - previousTime).count() };
                 previousTime = now;
@@ -115,7 +119,7 @@ void Rasterizer::initVulkan(std::span<char* const> modelPaths)
     createDepthAttachments();
     window.consumeFramebufferResize();
     createPipelineLayout();
-    createGraphicsPipeline();
+    createGraphicsPipelines();
     createFrameResources();
     createMeshBuffers(modelPaths);
     createCameraDescriptors();
@@ -561,8 +565,7 @@ void Rasterizer::recreateSwapchain()
     createPresentSemaphores();
     if (swapchainImageFormat != oldFormat || depthFormat != oldDepthFormat)
     {
-        graphicsPipeline.clear();
-        createGraphicsPipeline();
+        createGraphicsPipelines();
     }
 }
 
@@ -616,10 +619,10 @@ void Rasterizer::createPipelineLayout()
     });
 }
 
-void Rasterizer::createGraphicsPipeline()
+void Rasterizer::createGraphicsPipelines()
 {
     const auto shaderModule{ createShaderModule(RASTERIZER_SHADER_PATH) };
-    const std::array shaderStages{
+    std::array shaderStages{
         vk::PipelineShaderStageCreateInfo{
             .stage = vk::ShaderStageFlagBits::eVertex, .module = *shaderModule, .pName = "vertMain" },
         vk::PipelineShaderStageCreateInfo{
@@ -637,13 +640,13 @@ void Rasterizer::createGraphicsPipeline()
             .location = 1, .binding = 0, .format = vk::Format::eR32G32B32Sfloat, .offset = offsetof(Vertex, color)
         }
     };
-    const vk::PipelineVertexInputStateCreateInfo vertexInput{
+    vk::PipelineVertexInputStateCreateInfo vertexInput{
         .vertexBindingDescriptionCount = 1,
         .pVertexBindingDescriptions = &vertexBinding,
         .vertexAttributeDescriptionCount = static_cast<std::uint32_t>(vertexAttributes.size()),
         .pVertexAttributeDescriptions = vertexAttributes.data()
     };
-    constexpr vk::PipelineInputAssemblyStateCreateInfo inputAssembly{
+    vk::PipelineInputAssemblyStateCreateInfo inputAssembly{
         .topology = vk::PrimitiveTopology::eTriangleList,
         .primitiveRestartEnable = vk::False
     };
@@ -702,6 +705,12 @@ void Rasterizer::createGraphicsPipeline()
     };
 
     graphicsPipeline = device.createGraphicsPipeline(nullptr, pipelineInfo.get<vk::GraphicsPipelineCreateInfo>());
+
+    shaderStages[0].pName = "wireframeVertMain";
+    shaderStages[1].pName = "wireframeFragMain";
+    vertexInput.vertexAttributeDescriptionCount = 1; // The wireframe shader only needs positions.
+    inputAssembly.topology = vk::PrimitiveTopology::eLineList;
+    wireframePipeline = device.createGraphicsPipeline(nullptr, pipelineInfo.get<vk::GraphicsPipelineCreateInfo>());
 }
 
 vk::raii::DeviceMemory Rasterizer::allocateMemory(const vk::MemoryRequirements& requirements,
@@ -820,15 +829,31 @@ void Rasterizer::createMeshBuffers(std::span<char* const> modelPaths)
     {
         appendModel(path, vertices, indices);
     }
+    if (indices.size() > std::numeric_limits<std::uint32_t>::max() / 3)
+    {
+        throw std::runtime_error("mesh exceeds the combined triangle and wireframe index limit");
+    }
     const auto vertexBytes{ vertices.size() * sizeof(Vertex) };
-    const auto indexBytes{ indices.size() * sizeof(indices[0]) };
     meshIndexCount = static_cast<std::uint32_t>(indices.size());
+    wireframeIndexCount = 2 * meshIndexCount;
+    const auto triangleBytes{ indices.size() * sizeof(indices[0]) };
+    const auto indexBytes{ triangleBytes * 3 };
 
     const auto staging{ createBuffer(vertexBytes + indexBytes, vk::BufferUsageFlagBits::eTransferSrc,
                                     vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent) };
     auto* data{ static_cast<std::byte*>(staging.memory.mapMemory(0, vertexBytes + indexBytes)) };
     std::memcpy(data, vertices.data(), vertexBytes);
-    std::memcpy(data + vertexBytes, indices.data(), indexBytes);
+    std::memcpy(data + vertexBytes, indices.data(), triangleBytes);
+    auto* edgeData{ data + vertexBytes + triangleBytes };
+    for (std::size_t i{}; i < indices.size(); i += 3)
+    {
+        const auto a{ indices[i] };
+        const auto b{ indices[i + 1] };
+        const auto c{ indices[i + 2] };
+        const std::array edges{ a, b, b, c, c, a };
+        std::memcpy(edgeData, edges.data(), edges.size() * sizeof(edges[0]));
+        edgeData += edges.size() * sizeof(edges[0]);
+    }
     staging.memory.unmapMemory();
 
     vertexBuffer = createBuffer(vertexBytes, vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eVertexBuffer,
@@ -1071,7 +1096,8 @@ void Rasterizer::recordCommandBuffer(const FrameResources& frame, std::uint32_t 
         .pDepthAttachment = &depthAttachment
     };
     commandBuffer.beginRendering(renderingInfo);
-    commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *graphicsPipeline);
+    const bool wireframe{ renderMode == RenderMode::Wireframe };
+    commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, wireframe ? *wireframePipeline : *graphicsPipeline);
     const vk::Viewport viewport{
         .width = static_cast<float>(swapchainExtent.width),
         .height = static_cast<float>(swapchainExtent.height),
@@ -1085,7 +1111,8 @@ void Rasterizer::recordCommandBuffer(const FrameResources& frame, std::uint32_t 
     commandBuffer.bindVertexBuffers(0, *vertexBuffer.buffer, vertexOffset);
     commandBuffer.bindIndexBuffer(*indexBuffer.buffer, 0, vk::IndexType::eUint32);
     commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 0, *frame.cameraDescriptor, {});
-    commandBuffer.drawIndexed(meshIndexCount, 1, 0, 0, 0);
+    commandBuffer.drawIndexed(wireframe ? wireframeIndexCount : meshIndexCount, 1,
+                              wireframe ? meshIndexCount : 0, 0, 0);
     commandBuffer.endRendering();
 
     transitionImage(commandBuffer, vk::ImageMemoryBarrier2{

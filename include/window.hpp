@@ -18,6 +18,7 @@ class Window
     [[nodiscard]] bool isKeyDown(int key) const;
     [[nodiscard]] GLFWwindow* nativeHandle() const;
     bool consumeFramebufferResize();
+    bool consumeRenderModeToggle();
     void pollEvents();
 
   private:
@@ -26,6 +27,7 @@ class Window
     GLFWwindow* handle{ nullptr };
     bool framebufferResized{};
     bool fullscreenToggleRequested{};
+    bool renderModeToggleRequested{};
     int windowedX{};
     int windowedY{};
     int windowedWidth{};

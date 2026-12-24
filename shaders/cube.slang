@@ -9,7 +9,8 @@ struct VertexInput
 struct VertexOutput
 {
     float4 position : SV_Position;
-    float3 color : COLOR0;
+    nointerpolation float3 color : COLOR0;
+    float3 worldPosition : TEXCOORD0;
 };
 
 [shader("vertex")]
@@ -18,11 +19,34 @@ VertexOutput vertMain(VertexInput input)
     VertexOutput output;
     output.position = worldToClip(input.position);
     output.color = input.color;
+    output.worldPosition = input.position;
     return output;
 }
 
 [shader("fragment")]
 float4 fragMain(VertexOutput input) : SV_Target0
 {
-    return float4(input.color, 1.0);
+    float3 normal = cross(ddy(input.worldPosition), ddx(input.worldPosition));
+    float normalLengthSquared = dot(normal, normal);
+    float diffuse = 0.0;
+    if (normalLengthSquared > 0.0)
+    {
+        normal *= rsqrt(normalLengthSquared);
+        const float3 lightDirection = normalize(float3(0.4, 0.8, 0.6));
+        diffuse = max(dot(normal, lightDirection), 0.0);
+    }
+
+    return float4(input.color * (0.3 + 0.7 * diffuse), 1.0);
+}
+
+[shader("vertex")]
+float4 wireframeVertMain([[vk::location(0)]] float3 position : POSITION) : SV_Position
+{
+    return worldToClip(position);
+}
+
+[shader("fragment")]
+float4 wireframeFragMain() : SV_Target0
+{
+    return float4(1.0, 1.0, 1.0, 1.0);
 }

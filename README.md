@@ -23,6 +23,7 @@ Debug builds require `VK_LAYER_KHRONOS_validation` and print Vulkan warnings and
 | `Space` | Fly up |
 | `Ctrl` | Fly down |
 | `F11` | Toggle borderless fullscreen |
+| `M` | Toggle between solid and wireframe view |
 | `Q` | Quit |
 
 

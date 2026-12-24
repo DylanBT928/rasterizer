@@ -36,6 +36,11 @@ Window::Window(int width, int height, const char* title)
                            {
                                auto* self{ static_cast<Window*>(glfwGetWindowUserPointer(window)) };
                                self->fullscreenToggleRequested = self->fullscreenToggleRequested == false;
+                           }
+                           else if (key == GLFW_KEY_M)
+                           {
+                               auto* self{ static_cast<Window*>(glfwGetWindowUserPointer(window)) };
+                               self->renderModeToggleRequested = self->renderModeToggleRequested == false;
                            } });
 }
 
@@ -62,6 +67,11 @@ GLFWwindow* Window::nativeHandle() const
 bool Window::consumeFramebufferResize()
 {
     return std::exchange(framebufferResized, false);
+}
+
+bool Window::consumeRenderModeToggle()
+{
+    return std::exchange(renderModeToggleRequested, false);
 }
 
 void Window::pollEvents()

@@ -61,6 +61,8 @@ add_custom_command(
         -fvk-use-entrypoint-name
         -entry vertMain
         -entry fragMain
+        -entry wireframeVertMain
+        -entry wireframeFragMain
         -o "${SHADER_BINARY}"
     DEPENDS "${SHADER_SOURCE}" "${SHADER_SOURCE_DIR}/camera.slang"
     COMMENT "Compiling cube shaders"

@@ -26,6 +26,12 @@ class Rasterizer
     void run();
 
   private:
+    enum class RenderMode
+    {
+        Default,
+        Wireframe
+    };
+
     struct Vertex
     {
         glm::vec3 position;
@@ -80,7 +86,7 @@ class Rasterizer
 
     vk::raii::ShaderModule createShaderModule(const char* path) const;
     void createPipelineLayout();
-    void createGraphicsPipeline();
+    void createGraphicsPipelines();
 
     vk::raii::DeviceMemory allocateMemory(const vk::MemoryRequirements& requirements,
                                           vk::MemoryPropertyFlags properties) const;
@@ -136,10 +142,13 @@ class Rasterizer
     vk::raii::DescriptorSetLayout cameraDescriptorLayout{ nullptr };
     vk::raii::PipelineLayout pipelineLayout{ nullptr };
     vk::raii::Pipeline graphicsPipeline{ nullptr };
+    vk::raii::Pipeline wireframePipeline{ nullptr };
+    RenderMode renderMode{ RenderMode::Default };
 
     AllocatedBuffer vertexBuffer{};
     AllocatedBuffer indexBuffer{};
     std::uint32_t meshIndexCount{};
+    std::uint32_t wireframeIndexCount{};
 
     vk::raii::CommandPool commandPool{ nullptr };
     vk::raii::DescriptorPool cameraDescriptorPool{ nullptr };
