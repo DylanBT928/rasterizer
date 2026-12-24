@@ -17,8 +17,17 @@ class Window
     [[nodiscard]] bool shouldClose() const;
     [[nodiscard]] bool isKeyDown(int key) const;
     [[nodiscard]] GLFWwindow* nativeHandle() const;
-    static void pollEvents();
+    bool consumeFramebufferResize();
+    void pollEvents();
 
   private:
+    void toggleFullscreen();
+
     GLFWwindow* handle{ nullptr };
+    bool framebufferResized{};
+    bool fullscreenToggleRequested{};
+    int windowedX{};
+    int windowedY{};
+    int windowedWidth{};
+    int windowedHeight{};
 };

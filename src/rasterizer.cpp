@@ -40,7 +40,7 @@ void Rasterizer::run()
     {
         while (window.shouldClose() == false)
         {
-            Window::pollEvents();
+            window.pollEvents();
             if (window.shouldClose() == false)
             {
                 const auto now{ std::chrono::steady_clock::now() };
@@ -108,6 +108,7 @@ void Rasterizer::initVulkan()
     createLogicalDevice();
     createSwapchain();
     createImageViews();
+    window.consumeFramebufferResize();
     createGraphicsPipeline();
     createFrameResources();
 }
@@ -506,6 +507,7 @@ void Rasterizer::recreateSwapchain()
 
     createSwapchain();
     createImageViews();
+    window.consumeFramebufferResize();
     createPresentSemaphores();
     if (swapchainImageFormat != oldFormat)
     {
@@ -656,6 +658,12 @@ void Rasterizer::createPresentSemaphores()
 
 bool Rasterizer::drawFrame()
 {
+    if (window.consumeFramebufferResize())
+    {
+        recreateSwapchain();
+        return false;
+    }
+
     constexpr auto timeout{ std::numeric_limits<std::uint64_t>::max() };
     const auto& frame{ frames[currentFrame] };
     if (device.waitForFences(*frame.fence, vk::True, timeout) != vk::Result::eSuccess)
