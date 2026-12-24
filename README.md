@@ -1,6 +1,10 @@
-# software rasterizer 📐
+<div align="center">
 
-A software rasterizer using Vulkan-Hpp RAII, C++23, and GLFW.
+# rasterizer 📐
+
+### Vulkan Rasterizer in C++23
+
+</div>
 
 
 ## Build and Run
