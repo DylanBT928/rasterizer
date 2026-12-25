@@ -4,7 +4,12 @@
 
 ### Vulkan Rasterizer in C++23
 
-![cornell box](assets/progress/08%29%20cornell%20box.png)
+<p align="center">
+  
+<img src="assets/progress/08%29%20cornell%20box.png" width="47%" alt="cornell box" />
+<img src="assets/progress/10%29%20bistro.png" width="52%" alt="bistro" />
+
+</p>
 
 </div>
 
@@ -72,6 +77,14 @@ Debug builds require `VK_LAYER_KHRONOS_validation` and print Vulkan warnings and
 8. cornell box
 
 ![cornell box](assets/progress/08%29%20cornell%20box.png)
+
+9. bistro wireframe
+
+![bistro wireframe](assets/progress/09%29%20bistro%20wireframe.png)
+
+10. bistro
+
+![bistro](assets/progress/10%29%20bistro.png)
 
 </details>
 
