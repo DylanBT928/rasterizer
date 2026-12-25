@@ -41,6 +41,11 @@ Window::Window(int width, int height, const char* title)
                            {
                                auto* self{ static_cast<Window*>(glfwGetWindowUserPointer(window)) };
                                self->renderModeToggleRequested = self->renderModeToggleRequested == false;
+                           }
+                           else if (key == GLFW_KEY_U)
+                           {
+                               auto* self{ static_cast<Window*>(glfwGetWindowUserPointer(window)) };
+                               self->framerateToggleRequested = self->framerateToggleRequested == false;
                            } });
 }
 
@@ -72,6 +77,11 @@ bool Window::consumeFramebufferResize()
 bool Window::consumeRenderModeToggle()
 {
     return std::exchange(renderModeToggleRequested, false);
+}
+
+bool Window::consumeFramerateToggle()
+{
+    return std::exchange(framerateToggleRequested, false);
 }
 
 void Window::pollEvents()

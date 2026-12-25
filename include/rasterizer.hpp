@@ -151,6 +151,7 @@ class Rasterizer
     vk::raii::Pipeline graphicsPipeline{ nullptr };
     vk::raii::Pipeline wireframePipeline{ nullptr };
     RenderMode renderMode{ RenderMode::Default };
+    bool framerateUnlocked{};
 
     Buffer vertexBuffer{};
     Buffer indexBuffer{};

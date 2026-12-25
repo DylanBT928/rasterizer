@@ -19,6 +19,7 @@ class Window
     [[nodiscard]] GLFWwindow* nativeHandle() const;
     bool consumeFramebufferResize();
     bool consumeRenderModeToggle();
+    bool consumeFramerateToggle();
     void pollEvents();
 
   private:
@@ -28,6 +29,7 @@ class Window
     bool framebufferResized{};
     bool fullscreenToggleRequested{};
     bool renderModeToggleRequested{};
+    bool framerateToggleRequested{};
     int windowedX{};
     int windowedY{};
     int windowedWidth{};

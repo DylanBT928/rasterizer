@@ -32,6 +32,7 @@ Debug builds require `VK_LAYER_KHRONOS_validation` and print Vulkan warnings and
 | `+` / `-` | Increase / decrease camera movement speed |
 | `F11` | Toggle borderless fullscreen |
 | `M` | Toggle between solid and wireframe view |
+| `U` | Toggle framerate cap (capped at 60 FPS) |
 | `Q` | Quit |
 
 

@@ -32,6 +32,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -44,6 +45,8 @@ Rasterizer::Rasterizer(const char* assetPath)
 
 void Rasterizer::run()
 {
+    constexpr auto frameInterval{ std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+        std::chrono::duration<double>{ 1.0 / 60.0 }) };
     auto previousTime{ std::chrono::steady_clock::now() };
     auto fpsSampleStart{ previousTime };
     std::uint64_t framesPresented{};
@@ -51,12 +54,18 @@ void Rasterizer::run()
     {
         while (window.shouldClose() == false)
         {
+            const auto frameStart{ std::chrono::steady_clock::now() };
             window.pollEvents();
             if (window.shouldClose() == false)
             {
                 if (window.consumeRenderModeToggle())
                 {
                     renderMode = renderMode == RenderMode::Default ? RenderMode::Wireframe : RenderMode::Default;
+                }
+                if (window.consumeFramerateToggle())
+                {
+                    framerateUnlocked = !framerateUnlocked;
+                    recreateSwapchain();
                 }
                 const auto now{ std::chrono::steady_clock::now() };
                 const auto elapsed{ std::chrono::duration<float>(now - previousTime).count() };
@@ -67,6 +76,10 @@ void Rasterizer::run()
                     ++framesPresented;
                 }
 
+                if (!framerateUnlocked)
+                {
+                    std::this_thread::sleep_until(frameStart + frameInterval);
+                }
                 const auto sampleEnd{ std::chrono::steady_clock::now() };
                 const auto sampleSeconds{ std::chrono::duration<double>(sampleEnd - fpsSampleStart).count() };
                 if (sampleSeconds >= 1.0)
@@ -429,9 +442,12 @@ void Rasterizer::createSwapchain()
                                                      { return format.format == vk::Format::eB8G8R8A8Srgb &&
                                                               format.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear; }) };
     const auto surfaceFormat{ preferredFormat != formats.end() ? *preferredFormat : formats.front() };
-    const auto presentMode{ std::ranges::find(presentModes, vk::PresentModeKHR::eMailbox) != presentModes.end()
-                                ? vk::PresentModeKHR::eMailbox
-                                : vk::PresentModeKHR::eFifo };
+    const auto presentMode{ framerateUnlocked &&
+                                    std::ranges::find(presentModes, vk::PresentModeKHR::eImmediate) != presentModes.end()
+                                ? vk::PresentModeKHR::eImmediate
+                                : std::ranges::find(presentModes, vk::PresentModeKHR::eMailbox) != presentModes.end()
+                                      ? vk::PresentModeKHR::eMailbox
+                                      : vk::PresentModeKHR::eFifo };
 
     auto extent{ capabilities.currentExtent };
     if (extent.width == std::numeric_limits<std::uint32_t>::max())
