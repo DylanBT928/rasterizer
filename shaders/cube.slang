@@ -35,9 +35,12 @@ VertexOutput vertMain(VertexInput input)
 float4 fragMain(VertexOutput input) : SV_Target0
 {
     float3 normal = cross(ddy(input.worldPosition), ddx(input.worldPosition));
+    // compute gradients before branching so mixed textured and untextured faces can select a mip
+    float2 uvDx = ddx(input.uv);
+    float2 uvDy = ddy(input.uv);
     if (input.textured != 0)
     {
-        return colorTexture.SampleLevel(input.uv, 0.0);
+        return colorTexture.SampleGrad(input.uv, uvDx, uvDy);
     }
     float normalLengthSquared = dot(normal, normal);
     float diffuse = 0.0;

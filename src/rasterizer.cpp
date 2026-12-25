@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -982,8 +983,18 @@ void Rasterizer::createTexture()
 
     constexpr auto format{ vk::Format::eR8G8B8A8Srgb };
     const vk::Extent3D extent{ static_cast<std::uint32_t>(imageWidth), static_cast<std::uint32_t>(imageHeight), 1 };
-    constexpr vk::ImageSubresourceRange colorRange{
-        .aspectMask = vk::ImageAspectFlagBits::eColor, .levelCount = 1, .layerCount = 1
+    const auto features{ physicalDevice.getFormatProperties(format).optimalTilingFeatures };
+    constexpr auto linearFilter{ vk::FormatFeatureFlagBits::eSampledImageFilterLinear };
+    constexpr auto blitFeatures{ vk::FormatFeatureFlagBits::eBlitSrc | vk::FormatFeatureFlagBits::eBlitDst | linearFilter };
+    const auto mipLevels{ (features & blitFeatures) == blitFeatures ? std::bit_width(std::max(extent.width, extent.height))
+                                                                    : 1u };
+    auto usage{ vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled };
+    if (mipLevels > 1)
+    {
+        usage |= vk::ImageUsageFlagBits::eTransferSrc;
+    }
+    const vk::ImageSubresourceRange colorRange{
+        .aspectMask = vk::ImageAspectFlagBits::eColor, .levelCount = mipLevels, .layerCount = 1
     };
     VmaAllocationCreateInfo allocationInfo{};
     allocationInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -991,43 +1002,94 @@ void Rasterizer::createTexture()
                           { .imageType = vk::ImageType::e2D,
                             .format = format,
                             .extent = extent,
-                            .mipLevels = 1,
+                            .mipLevels = mipLevels,
                             .arrayLayers = 1,
                             .samples = vk::SampleCountFlagBits::e1,
                             .tiling = vk::ImageTiling::eOptimal,
-                            .usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled },
+                            .usage = usage },
                           allocationInfo };
 
-    constexpr auto transferLayout{ vk::ImageLayout::eTransferDstOptimal };
+    constexpr auto dstLayout{ vk::ImageLayout::eTransferDstOptimal };
+    constexpr auto srcLayout{ vk::ImageLayout::eTransferSrcOptimal };
     constexpr auto sampledLayout{ vk::ImageLayout::eShaderReadOnlyOptimal };
     const auto upload{ beginUpload() };
-    transitionImage(upload, { .dstStageMask = vk::PipelineStageFlagBits2::eCopy,
+    constexpr auto transferStages{ vk::PipelineStageFlagBits2::eCopy | vk::PipelineStageFlagBits2::eBlit };
+    transitionImage(upload, { .dstStageMask = transferStages,
                               .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
                               .oldLayout = vk::ImageLayout::eUndefined,
-                              .newLayout = transferLayout,
+                              .newLayout = dstLayout,
                               .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
                               .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
                               .image = textureImage.get(),
                               .subresourceRange = colorRange });
-    upload.copyBufferToImage(staging.get(), textureImage.get(), transferLayout, vk::BufferImageCopy{ .imageSubresource = { .aspectMask = vk::ImageAspectFlagBits::eColor, .layerCount = 1 }, .imageExtent = extent });
-    transitionImage(upload, { .srcStageMask = vk::PipelineStageFlagBits2::eCopy,
-                              .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
-                              .dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader,
-                              .dstAccessMask = vk::AccessFlagBits2::eShaderSampledRead,
-                              .oldLayout = transferLayout,
-                              .newLayout = sampledLayout,
-                              .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
-                              .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
-                              .image = textureImage.get(),
-                              .subresourceRange = colorRange });
+    const auto mipLayers{ [](std::uint32_t level)
+                          {
+                              return vk::ImageSubresourceLayers{ .aspectMask = vk::ImageAspectFlagBits::eColor,
+                                                                 .mipLevel = level,
+                                                                 .layerCount = 1 };
+                          } };
+    upload.copyBufferToImage(staging.get(), textureImage.get(), dstLayout,
+                             vk::BufferImageCopy{ .imageSubresource = mipLayers(0), .imageExtent = extent });
+
+    vk::Offset3D mipEnd{ imageWidth, imageHeight, 1 };
+    for (std::uint32_t level{ 1 }; level < mipLevels; ++level)
+    {
+        auto sourceRange{ colorRange };
+        sourceRange.baseMipLevel = level - 1;
+        sourceRange.levelCount = 1;
+        transitionImage(upload, { .srcStageMask = transferStages,
+                                  .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                  .dstStageMask = vk::PipelineStageFlagBits2::eBlit,
+                                  .dstAccessMask = vk::AccessFlagBits2::eTransferRead,
+                                  .oldLayout = dstLayout,
+                                  .newLayout = srcLayout,
+                                  .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
+                                  .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
+                                  .image = textureImage.get(),
+                                  .subresourceRange = sourceRange });
+        const vk::Offset3D nextEnd{ std::max(mipEnd.x / 2, 1), std::max(mipEnd.y / 2, 1), 1 };
+        const vk::ImageBlit blit{
+            .srcSubresource = mipLayers(level - 1),
+            .srcOffsets = std::array{ vk::Offset3D{}, mipEnd },
+            .dstSubresource = mipLayers(level),
+            .dstOffsets = std::array{ vk::Offset3D{}, nextEnd }
+        };
+        upload.blitImage(textureImage.get(), srcLayout, textureImage.get(), dstLayout, blit, vk::Filter::eLinear);
+        mipEnd = nextEnd;
+    }
+
+    const auto makeSampled{ [&](vk::ImageLayout oldLayout, std::uint32_t firstMip, std::uint32_t count)
+                            {
+                                auto range{ colorRange };
+                                range.baseMipLevel = firstMip;
+                                range.levelCount = count;
+                                transitionImage(upload, { .srcStageMask = transferStages,
+                                                          .srcAccessMask = vk::AccessFlagBits2::eTransferRead | vk::AccessFlagBits2::eTransferWrite,
+                                                          .dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader,
+                                                          .dstAccessMask = vk::AccessFlagBits2::eShaderSampledRead,
+                                                          .oldLayout = oldLayout,
+                                                          .newLayout = sampledLayout,
+                                                          .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
+                                                          .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
+                                                          .image = textureImage.get(),
+                                                          .subresourceRange = range });
+                            } };
+    if (mipLevels > 1)
+    {
+        makeSampled(srcLayout, 0, mipLevels - 1);
+    }
+    makeSampled(dstLayout, mipLevels - 1, 1);
     finishUpload(upload);
 
     textureView = device.createImageView({ .image = textureImage.get(), .viewType = vk::ImageViewType::e2D, .format = format, .subresourceRange = colorRange });
-    textureSampler = device.createSampler({ .magFilter = vk::Filter::eNearest,
-                                            .minFilter = vk::Filter::eNearest,
-                                            .mipmapMode = vk::SamplerMipmapMode::eNearest,
+    const auto filter{ (features & linearFilter) ? vk::Filter::eLinear : vk::Filter::eNearest };
+    textureSampler = device.createSampler({ .magFilter = filter,
+                                            .minFilter = filter,
+                                            .mipmapMode = mipLevels > 1 ? vk::SamplerMipmapMode::eLinear
+                                                                        : vk::SamplerMipmapMode::eNearest,
                                             .addressModeU = vk::SamplerAddressMode::eRepeat,
-                                            .addressModeV = vk::SamplerAddressMode::eRepeat });
+                                            .addressModeV = vk::SamplerAddressMode::eRepeat,
+                                            .maxLod = static_cast<float>(mipLevels - 1) });
 
     constexpr vk::DescriptorPoolSize poolSize{
         .type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = 1
