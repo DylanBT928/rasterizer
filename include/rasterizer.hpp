@@ -112,13 +112,15 @@ class Rasterizer
     static constexpr int width{ 1920 };
     static constexpr int height{ 1080 };
     static constexpr int maxFramesInFlight{ 2 };
+    static constexpr float cameraSize{ 0.1f };
     static constexpr VmaAllocationCreateFlags mappedUpload{
         VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT
     };
 
     GlfwGuard glfwGuard{};
     Window window{ width, height, "rasterizer" };
-    glm::vec3 cameraPosition{ 0.0f, 0.0f, 1.5f };
+    glm::vec3 cameraPosition{ 0.0f, 0.0f, 1.5f * cameraSize };
+    float cameraSpeedScale{ 1.0f };
     float cameraYaw{};
     float cameraPitch{};
 

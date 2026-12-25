@@ -89,9 +89,14 @@ void Rasterizer::run()
 
 void Rasterizer::updateCamera(float deltaSeconds)
 {
-    constexpr float movementSpeed{ 2.0f };
+    constexpr float movementSpeed{ 2.0f * cameraSize };
     constexpr float turnSpeed{ glm::radians(90.0f) };
     constexpr float pitchLimit{ glm::radians(89.0f) };
+
+    const auto speedDirection{ static_cast<int>(window.isKeyDown(GLFW_KEY_EQUAL) || window.isKeyDown(GLFW_KEY_KP_ADD)) -
+                               static_cast<int>(window.isKeyDown(GLFW_KEY_MINUS) || window.isKeyDown(GLFW_KEY_KP_SUBTRACT)) };
+    cameraSpeedScale = std::clamp(cameraSpeedScale * std::exp(static_cast<float>(speedDirection) * deltaSeconds * 1.5f),
+                                  0.25f, 3.0f);
 
     const auto axis{ [this](int positive, int negative)
                      {
@@ -110,7 +115,7 @@ void Rasterizer::updateCamera(float deltaSeconds)
                          axis(GLFW_KEY_SPACE, GLFW_KEY_LEFT_CONTROL) * up };
     if (glm::dot(movement, movement) > 0.0f)
     {
-        cameraPosition += glm::normalize(movement) * movementSpeed * deltaSeconds;
+        cameraPosition += glm::normalize(movement) * movementSpeed * cameraSpeedScale * deltaSeconds;
     }
 }
 
@@ -1195,7 +1200,8 @@ void Rasterizer::updateCameraUniform(const Buffer& uniform) const
     };
     const auto view{ glm::lookAtRH(cameraPosition, cameraPosition + lookDirection, { 0.0f, 1.0f, 0.0f }) };
     const auto aspect{ static_cast<float>(swapchainExtent.width) / static_cast<float>(swapchainExtent.height) };
-    auto projection{ glm::perspectiveRH_ZO(glm::radians(60.0f), aspect, 0.1f, 100.0f) };
+    auto projection{ glm::perspectiveRH_ZO(glm::radians(60.0f), aspect,
+                                           0.1f * cameraSize, 100.0f * cameraSize) };
     projection[1][1] *= -1.0f; // Vulkan's framebuffer Y points down.
     const auto viewProjection{ projection * view };
 
