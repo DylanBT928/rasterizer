@@ -6,3 +6,6 @@ build/
 
 *.obj
 !/assets/models/cube.obj
+
+/assets/scenes/*
+!/assets/scenes/cornell_box.*
