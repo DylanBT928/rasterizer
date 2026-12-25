@@ -11,6 +11,7 @@ find_package(glm REQUIRED)
 find_package(tinyobjloader REQUIRED)
 find_program(SLANGC_EXECUTABLE slangc REQUIRED)
 find_path(STB_INCLUDEDIR stb_image.h HINTS $ENV{CPLUS_INCLUDE_PATH} REQUIRED)
+find_path(TINYGLTF_INCLUDE_DIR tiny_gltf.h REQUIRED)
 
 set(PROJECT_DIR "${CMAKE_BINARY_DIR}/${PROJECT_NAME}")
 
@@ -18,6 +19,7 @@ add_executable(${PROJECT_NAME}
     src/main.cpp
     src/gpu_memory.cpp
     src/glfw_guard.cpp
+    src/gltf_loader.cpp
     src/rasterizer.cpp
     src/stb_image.cpp
     src/window.cpp
@@ -32,6 +34,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${STB_INCLUDEDIR}"
 )
+target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE "${TINYGLTF_INCLUDE_DIR}")
 target_compile_options(${PROJECT_NAME} PRIVATE
     $<$<CXX_COMPILER_ID:GNU>:-Wall;-Werror;-Wextra;-Wpedantic>
 )

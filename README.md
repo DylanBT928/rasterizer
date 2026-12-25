@@ -4,6 +4,8 @@
 
 ### Vulkan Rasterizer in C++23
 
+![cornell box](assets/progress/08%29%20cornell%20box.png)
+
 </div>
 
 
@@ -13,7 +15,7 @@
 nix develop
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
-./build/rasterizer/rasterizer <obj_files>
+./build/rasterizer/rasterizer <asset> # .obj / .gltf / .glb
 ```
 
 Debug builds require `VK_LAYER_KHRONOS_validation` and print Vulkan warnings and errors to stderr. Otherwise, configure with `-DCMAKE_BUILD_TYPE=Release`.
@@ -64,6 +66,10 @@ Debug builds require `VK_LAYER_KHRONOS_validation` and print Vulkan warnings and
 7. kitty cube
 
 ![kitty cube](assets/progress/07%29%20kitty%20cube.png)
+
+8. cornell box
+
+![cornell box](assets/progress/08%29%20cornell%20box.png)
 
 </details>
 

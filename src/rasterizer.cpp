@@ -1,5 +1,7 @@
 #include "rasterizer.hpp"
 
+#include "gltf_loader.hpp"
+
 #include <GLFW/glfw3.h>
 #include <glm/common.hpp>
 #include <glm/ext/matrix_clip_space.hpp>
@@ -27,16 +29,17 @@
 #include <optional>
 #include <print>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
-Rasterizer::Rasterizer(std::span<char* const> modelPaths)
+Rasterizer::Rasterizer(const char* assetPath)
 {
     cameraYaw = std::atan2(-cameraPosition.x, cameraPosition.z);
     cameraPitch = std::atan2(-cameraPosition.y, std::hypot(cameraPosition.x, cameraPosition.z));
-    initVulkan(modelPaths);
+    initVulkan(assetPath);
 }
 
 void Rasterizer::run()
@@ -68,7 +71,7 @@ void Rasterizer::run()
                 const auto sampleSeconds{ std::chrono::duration<double>(sampleEnd - fpsSampleStart).count() };
                 if (sampleSeconds >= 1.0)
                 {
-                    std::println("fps: {:.1f}", static_cast<double>(framesPresented) / sampleSeconds);
+                    std::print("fps: {:.1f}\n", static_cast<double>(framesPresented) / sampleSeconds);
                     fpsSampleStart = sampleEnd;
                     framesPresented = 0;
                 }
@@ -111,7 +114,7 @@ void Rasterizer::updateCamera(float deltaSeconds)
     }
 }
 
-void Rasterizer::initVulkan(std::span<char* const> modelPaths)
+void Rasterizer::initVulkan(const char* assetPath)
 {
     createInstance();
     setupDebugMessenger();
@@ -126,7 +129,7 @@ void Rasterizer::initVulkan(std::span<char* const> modelPaths)
     createPipelineLayout();
     createGraphicsPipelines();
     createFrameResources();
-    createMeshBuffers(modelPaths);
+    createMeshBuffers(assetPath);
     createTexture();
     createCameraDescriptors();
 }
@@ -919,22 +922,34 @@ Rasterizer::MeshRange Rasterizer::appendModel(const char* path, std::vector<Vert
              static_cast<std::uint32_t>(indices.size() - firstIndex), frontFace };
 }
 
-void Rasterizer::createMeshBuffers(std::span<char* const> modelPaths)
+void Rasterizer::createMeshBuffers(const char* assetPath)
 {
     std::vector<Vertex> vertices{};
     std::vector<std::uint32_t> indices{};
     std::vector<std::uint32_t> wireframeIndices{};
-    for (const auto* path : modelPaths)
+    const auto extension{ std::filesystem::path(assetPath).extension() };
+    if (extension == ".obj")
     {
-        meshes.push_back(appendModel(path, vertices, indices, wireframeIndices));
+        meshes.push_back(appendModel(assetPath, vertices, indices, wireframeIndices));
     }
+    else
+    {
+        const auto firstIndex{ indices.size() };
+        appendGltf(assetPath, extension == ".glb", vertices, indices, wireframeIndices);
+        meshes.push_back({ static_cast<std::uint32_t>(firstIndex),
+                           static_cast<std::uint32_t>(indices.size() - firstIndex), std::nullopt });
+    }
+
     if (wireframeIndices.size() > std::numeric_limits<std::uint32_t>::max() - indices.size())
     {
         throw std::runtime_error("mesh exceeds the combined triangle and wireframe index limit");
     }
+
     const auto vertexBytes{ vertices.size() * sizeof(Vertex) };
+
     meshIndexCount = static_cast<std::uint32_t>(indices.size());
     wireframeIndexCount = static_cast<std::uint32_t>(wireframeIndices.size());
+
     const auto triangleBytes{ indices.size() * sizeof(indices[0]) };
     const auto wireframeBytes{ wireframeIndices.size() * sizeof(wireframeIndices[0]) };
     const auto indexBytes{ triangleBytes + wireframeBytes };

@@ -2,20 +2,26 @@
 
 #include <vulkan/vulkan_raii.hpp>
 
+#include <filesystem>
 #include <print>
-#include <span>
 
 int main(int argc, char* argv[])
 {
-    if (argc < 2)
+    if (argc != 2)
     {
-        std::println(stderr, "Usage: {} <model.obj> [more-models.obj ...]", argc > 0 ? argv[0] : "rasterizer");
+        std::print(stderr, "usage: {} <asset>\n", argc > 0 ? argv[0] : "rasterizer");
         return 1;
     }
 
     try
     {
-        Rasterizer engine{ std::span(argv, static_cast<std::size_t>(argc)).subspan(1) };
+        const auto extension{ std::filesystem::path(argv[1]).extension() };
+        if (extension != ".obj" && extension != ".gltf" && extension != ".glb")
+        {
+            std::print(stderr, "unsupported asset '{}': expected .obj, .gltf, or .glb\n", argv[1]);
+            return 1;
+        }
+        Rasterizer engine{ argv[1] };
         engine.run();
     }
     catch (const vk::SystemError& e)

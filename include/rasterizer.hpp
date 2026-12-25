@@ -2,22 +2,21 @@
 
 #include "glfw_guard.hpp"
 #include "gpu_memory.hpp"
+#include "vertex.hpp"
 #include "window.hpp"
 
-#include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <vulkan/vulkan_raii.hpp>
 
 #include <array>
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <vector>
 
 class Rasterizer
 {
   public:
-    explicit Rasterizer(std::span<char* const> modelPaths);
+    explicit Rasterizer(const char* assetPath);
 
     Rasterizer(const Rasterizer&) = delete;
     Rasterizer(Rasterizer&&) = delete;
@@ -32,14 +31,6 @@ class Rasterizer
     {
         Default,
         Wireframe
-    };
-
-    struct Vertex
-    {
-        glm::vec3 position;
-        glm::vec3 color;
-        glm::vec2 uv;
-        std::uint32_t textured;
     };
 
     struct MeshRange
@@ -69,7 +60,7 @@ class Rasterizer
         std::optional<DepthAttachment> depth{};
     };
 
-    void initVulkan(std::span<char* const> modelPaths);
+    void initVulkan(const char* assetPath);
 
     void createInstance();
     std::vector<const char*> getRequiredInstanceExtensions();
@@ -101,7 +92,7 @@ class Rasterizer
     void finishUpload(const vk::raii::CommandBuffer& upload) const;
     MeshRange appendModel(const char* path, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices,
                           std::vector<std::uint32_t>& wireframeIndices) const;
-    void createMeshBuffers(std::span<char* const> modelPaths);
+    void createMeshBuffers(const char* assetPath);
     void createTexture();
     void createFrameResources();
     void createCameraDescriptors();

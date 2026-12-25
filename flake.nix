@@ -24,6 +24,7 @@
           glfw
           glm
           tinyobjloader
+          tinygltf_2
           shader-slang
           stb
         ];
