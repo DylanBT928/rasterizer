@@ -744,9 +744,13 @@ vk::raii::CommandBuffer Rasterizer::beginUpload() const
 void Rasterizer::finishUpload(const vk::raii::CommandBuffer& upload) const
 {
     upload.end();
+    const auto uploadFence{ device.createFence(vk::FenceCreateInfo{}) };
     const vk::CommandBufferSubmitInfo commandInfo{ .commandBuffer = *upload };
-    graphicsQueue.submit2(vk::SubmitInfo2{ .commandBufferInfoCount = 1, .pCommandBufferInfos = &commandInfo });
-    graphicsQueue.waitIdle(); // Keep the staging buffer alive until the copy completes.
+    graphicsQueue.submit2(vk::SubmitInfo2{ .commandBufferInfoCount = 1, .pCommandBufferInfos = &commandInfo }, *uploadFence);
+
+    // caller keeps the staging buffer and command buffer alive until submission finishes
+    constexpr auto timeout{ std::numeric_limits<std::uint64_t>::max() };
+    while (device.waitForFences(*uploadFence, vk::True, timeout) == vk::Result::eTimeout);
 }
 
 Rasterizer::MeshRange Rasterizer::appendModel(const char* path, std::vector<Vertex>& vertices,
@@ -977,7 +981,7 @@ void Rasterizer::createTexture()
         throw std::runtime_error(std::format("unsupported dimensions for texture '{}'", RASTERIZER_TEXTURE_PATH));
     }
     const auto byteCount{ static_cast<std::size_t>(imageWidth) * imageHeight * STBI_rgb_alpha };
-    const auto staging{ createBuffer(byteCount, vk::BufferUsageFlagBits::eTransferSrc, mappedUpload) };
+    auto staging{ createBuffer(byteCount, vk::BufferUsageFlagBits::eTransferSrc, mappedUpload) };
     std::memcpy(staging.mappedData(), pixels.get(), byteCount);
     staging.flush();
 
@@ -1080,6 +1084,7 @@ void Rasterizer::createTexture()
     }
     makeSampled(dstLayout, mipLevels - 1, 1);
     finishUpload(upload);
+    staging = {};
 
     textureView = device.createImageView({ .image = textureImage.get(), .viewType = vk::ImageViewType::e2D, .format = format, .subresourceRange = colorRange });
     const auto filter{ (features & linearFilter) ? vk::Filter::eLinear : vk::Filter::eNearest };
