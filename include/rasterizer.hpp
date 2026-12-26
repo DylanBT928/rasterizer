@@ -1,8 +1,8 @@
 #pragma once
 
 #include "glfw_guard.hpp"
+#include "gltf_loader.hpp"
 #include "gpu_memory.hpp"
-#include "vertex.hpp"
 #include "window.hpp"
 
 #include <glm/vec3.hpp>
@@ -33,10 +33,9 @@ class Rasterizer
         Wireframe
     };
 
-    struct MeshRange
+    struct Draw
     {
-        std::uint32_t firstIndex{};
-        std::uint32_t indexCount{};
+        DrawRange range;
         std::optional<vk::FrontFace> frontFace{};
     };
 
@@ -90,13 +89,14 @@ class Rasterizer
     Buffer createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage, VmaAllocationCreateFlags flags = 0) const;
     vk::raii::CommandBuffer beginUpload() const;
     void finishUpload(const vk::raii::CommandBuffer& upload) const;
-    MeshRange appendModel(const char* path, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices,
-                          std::vector<std::uint32_t>& wireframeIndices) const;
+    Draw appendModel(const char* path, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices,
+                     std::vector<std::uint32_t>& wireframeIndices) const;
     void createMeshBuffers(const char* assetPath);
     void createTexture();
     void createFrameResources();
     void createCameraDescriptors();
     void createPresentSemaphores();
+    void frameScene(const glm::vec3& lower, const glm::vec3& upper);
     void updateCamera(float deltaSeconds);
     void updateCameraUniform(const Buffer& uniform) const;
     bool drawFrame();
@@ -113,6 +113,7 @@ class Rasterizer
     static constexpr int height{ 1080 };
     static constexpr int maxFramesInFlight{ 2 };
     static constexpr float cameraSize{ 0.1f };
+    static constexpr float verticalFovDegrees{ 60.0f };
     static constexpr VmaAllocationCreateFlags mappedUpload{
         VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT
     };
@@ -120,6 +121,8 @@ class Rasterizer
     GlfwGuard glfwGuard{};
     Window window{ width, height, "rasterizer" };
     glm::vec3 cameraPosition{ 0.0f, 0.0f, 1.5f * cameraSize };
+    float cameraSceneSize{ cameraSize };
+    float cameraFarPlane{ 100.0f * cameraSize };
     float cameraSpeedScale{ 1.0f };
     float cameraYaw{};
     float cameraPitch{};
@@ -155,9 +158,7 @@ class Rasterizer
 
     Buffer vertexBuffer{};
     Buffer indexBuffer{};
-    std::vector<MeshRange> meshes{};
-    std::uint32_t meshIndexCount{};
-    std::uint32_t wireframeIndexCount{};
+    std::vector<Draw> draws{};
 
     vk::raii::CommandPool commandPool{ nullptr };
     Image textureImage{};

@@ -1,7 +1,5 @@
 #include "rasterizer.hpp"
 
-#include "gltf_loader.hpp"
-
 #include <GLFW/glfw3.h>
 #include <glm/common.hpp>
 #include <glm/ext/matrix_clip_space.hpp>
@@ -102,7 +100,7 @@ void Rasterizer::run()
 
 void Rasterizer::updateCamera(float deltaSeconds)
 {
-    constexpr float movementSpeed{ 2.0f * cameraSize };
+    const float movementSpeed{ 2.0f * cameraSceneSize };
     constexpr float turnSpeed{ glm::radians(90.0f) };
     constexpr float pitchLimit{ glm::radians(89.0f) };
 
@@ -445,9 +443,9 @@ void Rasterizer::createSwapchain()
     const auto presentMode{ framerateUnlocked &&
                                     std::ranges::find(presentModes, vk::PresentModeKHR::eImmediate) != presentModes.end()
                                 ? vk::PresentModeKHR::eImmediate
-                                : std::ranges::find(presentModes, vk::PresentModeKHR::eMailbox) != presentModes.end()
-                                      ? vk::PresentModeKHR::eMailbox
-                                      : vk::PresentModeKHR::eFifo };
+                            : std::ranges::find(presentModes, vk::PresentModeKHR::eMailbox) != presentModes.end()
+                                ? vk::PresentModeKHR::eMailbox
+                                : vk::PresentModeKHR::eFifo };
 
     auto extent{ capabilities.currentExtent };
     if (extent.width == std::numeric_limits<std::uint32_t>::max())
@@ -649,8 +647,14 @@ void Rasterizer::createPipelineLayout()
     };
     textureDescriptorLayout = device.createDescriptorSetLayout({ .bindingCount = 1, .pBindings = &textureBinding });
     const std::array layouts{ *cameraDescriptorLayout, *textureDescriptorLayout };
+    static_assert(sizeof(glm::mat4) == 16 * sizeof(float));
+    constexpr vk::PushConstantRange worldMatrix{
+        .stageFlags = vk::ShaderStageFlagBits::eVertex, .size = sizeof(glm::mat4)
+    };
     pipelineLayout = device.createPipelineLayout({ .setLayoutCount = static_cast<std::uint32_t>(layouts.size()),
-                                                   .pSetLayouts = layouts.data() });
+                                                   .pSetLayouts = layouts.data(),
+                                                   .pushConstantRangeCount = 1,
+                                                   .pPushConstantRanges = &worldMatrix });
 }
 
 void Rasterizer::createGraphicsPipelines()
@@ -777,9 +781,9 @@ void Rasterizer::finishUpload(const vk::raii::CommandBuffer& upload) const
     while (device.waitForFences(*uploadFence, vk::True, timeout) == vk::Result::eTimeout);
 }
 
-Rasterizer::MeshRange Rasterizer::appendModel(const char* path, std::vector<Vertex>& vertices,
-                                              std::vector<std::uint32_t>& indices,
-                                              std::vector<std::uint32_t>& wireframeIndices) const
+Rasterizer::Draw Rasterizer::appendModel(const char* path, std::vector<Vertex>& vertices,
+                                         std::vector<std::uint32_t>& indices,
+                                         std::vector<std::uint32_t>& wireframeIndices) const
 {
     tinyobj::attrib_t attributes{};
     std::vector<tinyobj::shape_t> shapes{};
@@ -831,6 +835,7 @@ Rasterizer::MeshRange Rasterizer::appendModel(const char* path, std::vector<Vert
     const auto center{ lower + extent * 0.5f };
 
     const auto firstIndex{ indices.size() };
+    const auto firstWireIndex{ wireframeIndices.size() };
     // obj position can have different UVs on either side of a seam
     std::map<std::pair<int, int>, std::uint32_t> verticesByIndex{};
     std::set<std::pair<int, int>> wireframeEdges{};
@@ -939,8 +944,11 @@ Rasterizer::MeshRange Rasterizer::appendModel(const char* path, std::vector<Vert
     {
         frontFace = signedVolume > 0.0 ? vk::FrontFace::eCounterClockwise : vk::FrontFace::eClockwise;
     }
-    return { static_cast<std::uint32_t>(firstIndex),
-             static_cast<std::uint32_t>(indices.size() - firstIndex), frontFace };
+    return { { static_cast<std::uint32_t>(firstIndex),
+               static_cast<std::uint32_t>(indices.size() - firstIndex),
+               static_cast<std::uint32_t>(firstWireIndex),
+               static_cast<std::uint32_t>(wireframeIndices.size() - firstWireIndex) },
+             frontFace };
 }
 
 void Rasterizer::createMeshBuffers(const char* assetPath)
@@ -951,14 +959,17 @@ void Rasterizer::createMeshBuffers(const char* assetPath)
     const auto extension{ std::filesystem::path(assetPath).extension() };
     if (extension == ".obj")
     {
-        meshes.push_back(appendModel(assetPath, vertices, indices, wireframeIndices));
+        draws.push_back(appendModel(assetPath, vertices, indices, wireframeIndices));
     }
     else
     {
-        const auto firstIndex{ indices.size() };
-        appendGltf(assetPath, extension == ".glb", vertices, indices, wireframeIndices);
-        meshes.push_back({ static_cast<std::uint32_t>(firstIndex),
-                           static_cast<std::uint32_t>(indices.size() - firstIndex), std::nullopt });
+        auto scene{ appendGltf(assetPath, extension == ".glb", vertices, indices, wireframeIndices) };
+        draws.reserve(scene.draws.size());
+        for (const auto& range : scene.draws)
+        {
+            draws.push_back({ range, std::nullopt });
+        }
+        frameScene(scene.lower, scene.upper);
     }
 
     if (wireframeIndices.size() > std::numeric_limits<std::uint32_t>::max() - indices.size())
@@ -968,8 +979,11 @@ void Rasterizer::createMeshBuffers(const char* assetPath)
 
     const auto vertexBytes{ vertices.size() * sizeof(Vertex) };
 
-    meshIndexCount = static_cast<std::uint32_t>(indices.size());
-    wireframeIndexCount = static_cast<std::uint32_t>(wireframeIndices.size());
+    // wireframe indices follow the triangle indices in the same buffer
+    for (auto& draw : draws)
+    {
+        draw.range.firstWireIndex += static_cast<std::uint32_t>(indices.size());
+    }
 
     const auto triangleBytes{ indices.size() * sizeof(indices[0]) };
     const auto wireframeBytes{ wireframeIndices.size() * sizeof(wireframeIndices[0]) };
@@ -1206,6 +1220,28 @@ void Rasterizer::createCameraDescriptors()
     }
 }
 
+void Rasterizer::frameScene(const glm::vec3& lower, const glm::vec3& upper)
+{
+    const glm::dvec3 halfSize{ (glm::dvec3(upper) - glm::dvec3(lower)) * 0.5 };
+    const auto radius{ glm::length(halfSize) };
+    const double aspect{ static_cast<double>(swapchainExtent.width) / swapchainExtent.height };
+    const auto halfFov{ glm::radians(static_cast<double>(verticalFovDegrees)) * 0.5 };
+    const auto limitingHalfFov{ std::min(halfFov, std::atan(std::tan(halfFov) * aspect)) };
+    // fit the entire bounding sphere in both dimensions of the initial viewport
+    const auto distance{ 1.1 * radius / std::sin(limitingHalfFov) };
+    const glm::dvec3 eye{ glm::dvec3(lower) + halfSize + glm::dvec3{ 0.0, 0.0, distance } };
+    cameraPosition = glm::vec3{ eye };
+    cameraSceneSize = static_cast<float>(radius);
+    cameraFarPlane = static_cast<float>(std::max(100.0 * radius, distance + 2.0 * radius));
+    if (0.1f * cameraSceneSize <= 0.0f || !std::isfinite(cameraFarPlane) ||
+        !std::isfinite(cameraPosition.z))
+    {
+        throw std::runtime_error("glTF scene bounds cannot be framed");
+    }
+    cameraYaw = 0.0f;
+    cameraPitch = 0.0f;
+}
+
 void Rasterizer::updateCameraUniform(const Buffer& uniform) const
 {
     static_assert(sizeof(glm::mat4) == 16 * sizeof(float));
@@ -1214,10 +1250,11 @@ void Rasterizer::updateCameraUniform(const Buffer& uniform) const
         std::sin(cameraPitch),
         -std::cos(cameraYaw) * std::cos(cameraPitch)
     };
-    const auto view{ glm::lookAtRH(cameraPosition, cameraPosition + lookDirection, { 0.0f, 1.0f, 0.0f }) };
+    const auto view{ glm::lookAtRH(glm::vec3{ 0.0f }, lookDirection, { 0.0f, 1.0f, 0.0f }) *
+                     glm::translate(glm::mat4{ 1.0f }, -cameraPosition) };
     const auto aspect{ static_cast<float>(swapchainExtent.width) / static_cast<float>(swapchainExtent.height) };
-    auto projection{ glm::perspectiveRH_ZO(glm::radians(60.0f), aspect,
-                                           0.1f * cameraSize, 100.0f * cameraSize) };
+    auto projection{ glm::perspectiveRH_ZO(glm::radians(verticalFovDegrees), aspect,
+                                           0.1f * cameraSceneSize, cameraFarPlane) };
     projection[1][1] *= -1.0f; // Vulkan's framebuffer Y points down.
     const auto viewProjection{ projection * view };
 
@@ -1375,21 +1412,20 @@ void Rasterizer::recordCommandBuffer(const FrameResources& frame, std::uint32_t 
     commandBuffer.bindVertexBuffers(0, vertexBuffer.get(), vertexOffset);
     commandBuffer.bindIndexBuffer(indexBuffer.get(), 0, vk::IndexType::eUint32);
     commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 0, *frame.cameraDescriptor, {});
-    if (wireframe)
-    {
-        commandBuffer.setCullMode(vk::CullModeFlagBits::eNone);
-        commandBuffer.setFrontFace(vk::FrontFace::eCounterClockwise);
-        commandBuffer.drawIndexed(wireframeIndexCount, 1, meshIndexCount, 0, 0);
-    }
-    else
+    if (!wireframe)
     {
         commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 1, *textureDescriptor, {});
-        for (const auto& mesh : meshes)
-        {
-            commandBuffer.setCullMode(mesh.frontFace ? vk::CullModeFlagBits::eBack : vk::CullModeFlagBits::eNone);
-            commandBuffer.setFrontFace(mesh.frontFace.value_or(vk::FrontFace::eCounterClockwise));
-            commandBuffer.drawIndexed(mesh.indexCount, 1, mesh.firstIndex, 0, 0);
-        }
+    }
+    for (const auto& draw : draws)
+    {
+        const auto& range{ draw.range };
+        const auto frontFace{ wireframe ? std::nullopt : draw.frontFace };
+        commandBuffer.setCullMode(frontFace ? vk::CullModeFlagBits::eBack : vk::CullModeFlagBits::eNone);
+        commandBuffer.setFrontFace(frontFace.value_or(vk::FrontFace::eCounterClockwise));
+        commandBuffer.pushConstants(*pipelineLayout, vk::ShaderStageFlagBits::eVertex, 0,
+                                    sizeof(range.world), &range.world);
+        commandBuffer.drawIndexed(wireframe ? range.wireIndexCount : range.indexCount, 1,
+                                  wireframe ? range.firstWireIndex : range.firstIndex, 0, 0);
     }
     commandBuffer.endRendering();
 

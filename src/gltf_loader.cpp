@@ -125,8 +125,8 @@ static glm::dmat4 gltfNodeMatrix(const tinygltf::Node& node)
     return result;
 }
 
-void appendGltf(const char* path, bool binary, std::vector<Vertex>& vertices,
-                std::vector<std::uint32_t>& indices, std::vector<std::uint32_t>& wireframeIndices)
+GltfScene appendGltf(const char* path, bool binary, std::vector<Vertex>& vertices,
+                     std::vector<std::uint32_t>& indices, std::vector<std::uint32_t>& wireframeIndices)
 {
     tinygltf::TinyGLTF loader{};
     // material images are not used by the static geometry path
@@ -152,11 +152,17 @@ void appendGltf(const char* path, bool binary, std::vector<Vertex>& vertices,
     }
 
     constexpr auto limit{ std::numeric_limits<std::uint32_t>::max() };
-    const auto firstVertex{ vertices.size() };
-    const auto firstIndex{ indices.size() };
-    glm::vec3 lower{ std::numeric_limits<float>::max() };
-    glm::vec3 upper{ std::numeric_limits<float>::lowest() };
-    const auto appendPrimitive = [&](const tinygltf::Primitive& primitive, const glm::dmat4& transform)
+    const glm::vec3 emptyLower{ std::numeric_limits<float>::max() };
+    const glm::vec3 emptyUpper{ std::numeric_limits<float>::lowest() };
+    GltfScene scene{ {}, emptyLower, emptyUpper };
+    struct MeshGeometry
+    {
+        std::vector<DrawRange> ranges;
+        glm::vec3 lower;
+        glm::vec3 upper;
+    };
+    std::vector<std::optional<MeshGeometry>> meshes(model.meshes.size());
+    const auto appendPrimitive = [&](const tinygltf::Primitive& primitive, MeshGeometry& geometry)
     {
         if (primitive.mode != TINYGLTF_MODE_TRIANGLES)
         {
@@ -202,16 +208,13 @@ void appendGltf(const char* path, bool binary, std::vector<Vertex>& vertices,
         const auto vertexBase{ static_cast<std::uint32_t>(vertices.size()) };
         for (std::size_t i{}; i < count; ++i)
         {
-            const glm::dvec4 local{ std::bit_cast<float>(positions.bits(i, 0)),
-                                    std::bit_cast<float>(positions.bits(i, 1)),
-                                    std::bit_cast<float>(positions.bits(i, 2)), 1.0 };
-            const glm::vec3 position{ transform * local };
+            const glm::vec3 position{ std::bit_cast<float>(positions.bits(i, 0)),
+                                      std::bit_cast<float>(positions.bits(i, 1)),
+                                      std::bit_cast<float>(positions.bits(i, 2)) };
             if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z))
             {
                 throw std::runtime_error("non-finite glTF vertex position");
             }
-            lower = glm::min(lower, position);
-            upper = glm::max(upper, position);
             const auto color{ colors ? baseColor * glm::vec3{ colors->color(i, 0), colors->color(i, 1), colors->color(i, 2) }
                                      : baseColor };
             vertices.push_back({ position, color, glm::vec2{ 0.0f }, 0 });
@@ -242,8 +245,12 @@ void appendGltf(const char* path, bool binary, std::vector<Vertex>& vertices,
             {
                 throw std::runtime_error("glTF triangle index exceeds its vertex count");
             }
+            const auto& position{ vertices[vertexBase + index].position };
+            geometry.lower = glm::min(geometry.lower, position);
+            geometry.upper = glm::max(geometry.upper, position);
             indices.push_back(vertexBase + index);
         }
+        const auto firstWireIndex{ wireframeIndices.size() };
         std::set<std::pair<std::uint32_t, std::uint32_t>> edges{};
         for (std::size_t i{ primitiveStart }; i < indices.size(); i += 3)
         {
@@ -252,11 +259,19 @@ void appendGltf(const char* path, bool binary, std::vector<Vertex>& vertices,
                 const auto [low, high]{ std::minmax(indices[i + corner], indices[i + (corner + 1) % 3]) };
                 if (edges.emplace(low, high).second)
                 {
+                    if (wireframeIndices.size() > limit - 2)
+                    {
+                        throw std::runtime_error("glTF wireframe index limit exceeded");
+                    }
                     wireframeIndices.push_back(low);
                     wireframeIndices.push_back(high);
                 }
             }
         }
+        geometry.ranges.push_back({ static_cast<std::uint32_t>(primitiveStart),
+                                    static_cast<std::uint32_t>(indexCount),
+                                    static_cast<std::uint32_t>(firstWireIndex),
+                                    static_cast<std::uint32_t>(wireframeIndices.size() - firstWireIndex) });
     };
 
     struct NodeInstance
@@ -267,8 +282,8 @@ void appendGltf(const char* path, bool binary, std::vector<Vertex>& vertices,
     std::vector<NodeInstance> pending{};
     if (!model.scenes.empty())
     {
-        const auto& scene{ gltfEntry(model.scenes, model.defaultScene == -1 ? 0 : model.defaultScene, "scene") };
-        for (const auto root : scene.nodes)
+        const auto& selectedScene{ gltfEntry(model.scenes, model.defaultScene == -1 ? 0 : model.defaultScene, "scene") };
+        for (const auto root : selectedScene.nodes)
         {
             pending.push_back({ root, glm::dmat4{ 1.0 } });
         }
@@ -306,9 +321,48 @@ void appendGltf(const char* path, bool binary, std::vector<Vertex>& vertices,
         const auto transform{ parent * gltfNodeMatrix(node) };
         if (node.mesh != -1)
         {
-            for (const auto& primitive : gltfEntry(model.meshes, node.mesh, "mesh").primitives)
+            const auto& mesh{ gltfEntry(model.meshes, node.mesh, "mesh") };
+            auto& geometry{ meshes[node.mesh] };
+            if (!geometry)
             {
-                appendPrimitive(primitive, transform);
+                geometry.emplace(MeshGeometry{ {}, emptyLower, emptyUpper });
+                for (const auto& primitive : mesh.primitives)
+                {
+                    appendPrimitive(primitive, *geometry);
+                }
+            }
+            if (!geometry->ranges.empty())
+            {
+                const glm::mat4 world{ transform };
+                for (int column{}; column < 4; ++column)
+                {
+                    for (int row{}; row < 4; ++row)
+                    {
+                        if (!std::isfinite(world[column][row]))
+                        {
+                            throw std::runtime_error("non-finite glTF world matrix");
+                        }
+                    }
+                }
+                for (auto range : geometry->ranges)
+                {
+                    range.world = world;
+                    scene.draws.push_back(range);
+                }
+                // transform mesh bounds for each instance without copying its vertices
+                for (unsigned corner{}; corner < 8; ++corner)
+                {
+                    const glm::vec4 local{ corner & 1 ? geometry->upper.x : geometry->lower.x,
+                                           corner & 2 ? geometry->upper.y : geometry->lower.y,
+                                           corner & 4 ? geometry->upper.z : geometry->lower.z, 1.0f };
+                    const glm::vec3 position{ world * local };
+                    if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z))
+                    {
+                        throw std::runtime_error("non-finite glTF scene bounds");
+                    }
+                    scene.lower = glm::min(scene.lower, position);
+                    scene.upper = glm::max(scene.upper, position);
+                }
             }
         }
         for (const auto child : node.children)
@@ -316,15 +370,9 @@ void appendGltf(const char* path, bool binary, std::vector<Vertex>& vertices,
             pending.push_back({ child, transform });
         }
     }
-    const auto extent{ upper - lower };
-    const auto longestSide{ std::max({ extent.x, extent.y, extent.z }) };
-    if (indices.size() == firstIndex || !std::isfinite(longestSide) || longestSide <= 0.0f)
+    if (scene.draws.empty())
     {
-        throw std::runtime_error(std::format("glTF '{}' has no drawable triangles or has unsupported bounds", path));
+        throw std::runtime_error(std::format("glTF '{}' has no drawable triangles", path));
     }
-    const auto center{ lower + extent * 0.5f };
-    for (std::size_t i{ firstVertex }; i < vertices.size(); ++i)
-    {
-        vertices[i].position = (vertices[i].position - center) / longestSide;
-    }
+    return scene;
 }

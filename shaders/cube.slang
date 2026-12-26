@@ -2,6 +2,13 @@ import camera;
 
 [[vk::binding(0, 1)]] Sampler2D colorTexture;
 
+struct Draw
+{
+    column_major float4x4 world;
+};
+
+[[vk::push_constant]] ConstantBuffer<Draw> draw;
+
 struct VertexInput
 {
     [[vk::location(0)]] float3 position : POSITION;
@@ -23,9 +30,10 @@ struct VertexOutput
 VertexOutput vertMain(VertexInput input)
 {
     VertexOutput output;
-    output.position = worldToClip(input.position);
+    float4 worldPosition = mul(draw.world, float4(input.position, 1.0));
+    output.position = worldToClip(worldPosition);
     output.color = input.color;
-    output.worldPosition = input.position;
+    output.worldPosition = worldPosition.xyz;
     output.uv = input.uv;
     output.textured = input.textured;
     return output;
@@ -57,7 +65,7 @@ float4 fragMain(VertexOutput input) : SV_Target0
 [shader("vertex")]
 float4 wireframeVertMain([[vk::location(0)]] float3 position : POSITION) : SV_Position
 {
-    return worldToClip(position);
+    return worldToClip(mul(draw.world, float4(position, 1.0)));
 }
 
 [shader("fragment")]
