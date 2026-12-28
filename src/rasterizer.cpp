@@ -36,8 +36,6 @@
 
 Rasterizer::Rasterizer(const char* assetPath)
 {
-    cameraYaw = std::atan2(-cameraPosition.x, cameraPosition.z);
-    cameraPitch = std::atan2(-cameraPosition.y, std::hypot(cameraPosition.x, cameraPosition.z));
     initVulkan(assetPath);
 }
 
@@ -100,7 +98,7 @@ void Rasterizer::run()
 
 void Rasterizer::updateCamera(float deltaSeconds)
 {
-    const float movementSpeed{ 2.0f * cameraSceneSize };
+    constexpr float movementSpeed{ 2.0f * cameraSize };
     constexpr float turnSpeed{ glm::radians(90.0f) };
     constexpr float pitchLimit{ glm::radians(89.0f) };
 
@@ -969,7 +967,7 @@ void Rasterizer::createMeshBuffers(const char* assetPath)
         {
             draws.push_back({ range, std::nullopt });
         }
-        frameScene(scene.lower, scene.upper);
+        updateCameraFarPlane(scene.lower, scene.upper);
     }
 
     if (wireframeIndices.size() > std::numeric_limits<std::uint32_t>::max() - indices.size())
@@ -1220,26 +1218,16 @@ void Rasterizer::createCameraDescriptors()
     }
 }
 
-void Rasterizer::frameScene(const glm::vec3& lower, const glm::vec3& upper)
+void Rasterizer::updateCameraFarPlane(const glm::vec3& lower, const glm::vec3& upper)
 {
     const glm::dvec3 halfSize{ (glm::dvec3(upper) - glm::dvec3(lower)) * 0.5 };
     const auto radius{ glm::length(halfSize) };
-    const double aspect{ static_cast<double>(swapchainExtent.width) / swapchainExtent.height };
-    const auto halfFov{ glm::radians(static_cast<double>(verticalFovDegrees)) * 0.5 };
-    const auto limitingHalfFov{ std::min(halfFov, std::atan(std::tan(halfFov) * aspect)) };
-    // fit the entire bounding sphere in both dimensions of the initial viewport
-    const auto distance{ 1.1 * radius / std::sin(limitingHalfFov) };
-    const glm::dvec3 eye{ glm::dvec3(lower) + halfSize + glm::dvec3{ 0.0, 0.0, distance } };
-    cameraPosition = glm::vec3{ eye };
-    cameraSceneSize = static_cast<float>(radius);
-    cameraFarPlane = static_cast<float>(std::max(100.0 * radius, distance + 2.0 * radius));
-    if (0.1f * cameraSceneSize <= 0.0f || !std::isfinite(cameraFarPlane) ||
-        !std::isfinite(cameraPosition.z))
+    const auto farthestCorner{ glm::max(glm::abs(glm::dvec3(lower)), glm::abs(glm::dvec3(upper))) };
+    cameraFarPlane = static_cast<float>(std::max(100.0 * cameraSize, 2.0 * glm::length(farthestCorner)));
+    if (radius <= 0.0 || !std::isfinite(cameraFarPlane))
     {
         throw std::runtime_error("glTF scene bounds cannot be framed");
     }
-    cameraYaw = 0.0f;
-    cameraPitch = 0.0f;
 }
 
 void Rasterizer::updateCameraUniform(const Buffer& uniform) const
@@ -1254,11 +1242,11 @@ void Rasterizer::updateCameraUniform(const Buffer& uniform) const
                      glm::translate(glm::mat4{ 1.0f }, -cameraPosition) };
     const auto aspect{ static_cast<float>(swapchainExtent.width) / static_cast<float>(swapchainExtent.height) };
     auto projection{ glm::perspectiveRH_ZO(glm::radians(verticalFovDegrees), aspect,
-                                           0.1f * cameraSceneSize, cameraFarPlane) };
-    projection[1][1] *= -1.0f; // Vulkan's framebuffer Y points down.
+                                           0.1f * cameraSize, cameraFarPlane) };
+    projection[1][1] *= -1.0f; // vulkan's framebuffer Y points down
     const auto viewProjection{ projection * view };
 
-    // The frame fence has signaled, so the GPU is no longer reading this buffer.
+    // frame fence has signaled so the gpu is no longer reading this buffer
     std::memcpy(uniform.mappedData(), &viewProjection[0][0], sizeof(viewProjection));
     uniform.flush();
 }

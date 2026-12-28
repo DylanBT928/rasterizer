@@ -96,7 +96,7 @@ class Rasterizer
     void createFrameResources();
     void createCameraDescriptors();
     void createPresentSemaphores();
-    void frameScene(const glm::vec3& lower, const glm::vec3& upper);
+    void updateCameraFarPlane(const glm::vec3& lower, const glm::vec3& upper);
     void updateCamera(float deltaSeconds);
     void updateCameraUniform(const Buffer& uniform) const;
     bool drawFrame();
@@ -112,7 +112,7 @@ class Rasterizer
     static constexpr int width{ 1920 };
     static constexpr int height{ 1080 };
     static constexpr int maxFramesInFlight{ 2 };
-    static constexpr float cameraSize{ 0.1f };
+    static constexpr float cameraSize{ 1.0f };
     static constexpr float verticalFovDegrees{ 60.0f };
     static constexpr VmaAllocationCreateFlags mappedUpload{
         VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT
@@ -120,8 +120,7 @@ class Rasterizer
 
     GlfwGuard glfwGuard{};
     Window window{ width, height, "rasterizer" };
-    glm::vec3 cameraPosition{ 0.0f, 0.0f, 1.5f * cameraSize };
-    float cameraSceneSize{ cameraSize };
+    glm::vec3 cameraPosition{ 0.0f, 0.0f, 0.0f };
     float cameraFarPlane{ 100.0f * cameraSize };
     float cameraSpeedScale{ 1.0f };
     float cameraYaw{};
