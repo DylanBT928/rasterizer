@@ -40,7 +40,8 @@ void Camera::update(const Window& window, float deltaSeconds)
                          axis(GLFW_KEY_SPACE, GLFW_KEY_LEFT_CONTROL) * up };
     if (glm::dot(movement, movement) > 0.0f)
     {
-        position += glm::normalize(movement) * movementSpeed * speedScale * deltaSeconds;
+        const float sprintMultiplier{ window.isKeyDown(GLFW_KEY_LEFT_SHIFT) ? 2.0f : 1.0f };
+        position += glm::normalize(movement) * movementSpeed * speedScale * sprintMultiplier * deltaSeconds;
     }
 }
 

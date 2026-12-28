@@ -34,6 +34,7 @@ Debug builds require `VK_LAYER_KHRONOS_validation` and print Vulkan warnings and
 | Arrow keys | Look around |
 | `Space` | Fly up |
 | `Ctrl` | Fly down |
+| `Shift` | Move camera 2x faster |
 | `+` / `-` | Increase / decrease camera movement speed |
 | `F11` | Toggle borderless fullscreen |
 | `M` | Toggle between solid and wireframe view |
