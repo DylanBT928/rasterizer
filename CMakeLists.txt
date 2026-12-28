@@ -16,17 +16,22 @@ find_path(TINYGLTF_INCLUDE_DIR tiny_gltf.h REQUIRED)
 set(PROJECT_DIR "${CMAKE_BINARY_DIR}/${PROJECT_NAME}")
 
 add_executable(${PROJECT_NAME}
+    src/camera.cpp
     src/main.cpp
     src/gpu_memory.cpp
     src/glfw_guard.cpp
     src/gltf_loader.cpp
+    src/mesh.cpp
+    src/obj_loader.cpp
     src/rasterizer.cpp
+    src/scene.cpp
     src/stb_image.cpp
     src/window.cpp
 )
 set_target_properties(${PROJECT_NAME} PROPERTIES
     CXX_STANDARD 23
     CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_DIR}"
 )
 

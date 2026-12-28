@@ -1,24 +1,15 @@
 #include "rasterizer.hpp"
 
 #include <GLFW/glfw3.h>
-#include <glm/common.hpp>
-#include <glm/ext/matrix_clip_space.hpp>
-#include <glm/ext/matrix_transform.hpp>
-#include <glm/geometric.hpp>
-#include <glm/trigonometric.hpp>
 #include <stb_image.h>
-#include <tiny_obj_loader.h>
-#include <vulkan/vulkan_raii.hpp>
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <chrono>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <filesystem>
 #include <format>
 #include <fstream>
 #include <limits>
@@ -26,8 +17,6 @@
 #include <memory>
 #include <optional>
 #include <print>
-#include <set>
-#include <span>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -66,7 +55,7 @@ void Rasterizer::run()
                 const auto now{ std::chrono::steady_clock::now() };
                 const auto elapsed{ std::chrono::duration<float>(now - previousTime).count() };
                 previousTime = now;
-                updateCamera(std::min(elapsed, 0.05f));
+                camera.update(window, std::min(elapsed, 0.05f));
                 if (drawFrame())
                 {
                     ++framesPresented;
@@ -96,38 +85,6 @@ void Rasterizer::run()
     device.waitIdle();
 }
 
-void Rasterizer::updateCamera(float deltaSeconds)
-{
-    constexpr float movementSpeed{ 2.0f * cameraSize };
-    constexpr float turnSpeed{ glm::radians(90.0f) };
-    constexpr float pitchLimit{ glm::radians(89.0f) };
-
-    const auto speedDirection{ static_cast<int>(window.isKeyDown(GLFW_KEY_EQUAL) || window.isKeyDown(GLFW_KEY_KP_ADD)) -
-                               static_cast<int>(window.isKeyDown(GLFW_KEY_MINUS) || window.isKeyDown(GLFW_KEY_KP_SUBTRACT)) };
-    cameraSpeedScale = std::clamp(cameraSpeedScale * std::exp(static_cast<float>(speedDirection) * deltaSeconds * 1.5f),
-                                  0.25f, 3.0f);
-
-    const auto axis{ [this](int positive, int negative)
-                     {
-                         return static_cast<float>(window.isKeyDown(positive)) -
-                                static_cast<float>(window.isKeyDown(negative));
-                     } };
-    cameraYaw += axis(GLFW_KEY_RIGHT, GLFW_KEY_LEFT) * turnSpeed * deltaSeconds;
-    cameraPitch = std::clamp(cameraPitch + axis(GLFW_KEY_UP, GLFW_KEY_DOWN) * turnSpeed * deltaSeconds,
-                             -pitchLimit, pitchLimit);
-
-    const glm::vec3 forward{ std::sin(cameraYaw), 0.0f, -std::cos(cameraYaw) };
-    const glm::vec3 right{ std::cos(cameraYaw), 0.0f, std::sin(cameraYaw) };
-    const glm::vec3 up{ 0.0f, 1.0f, 0.0f };
-    const auto movement{ axis(GLFW_KEY_W, GLFW_KEY_S) * forward +
-                         axis(GLFW_KEY_D, GLFW_KEY_A) * right +
-                         axis(GLFW_KEY_SPACE, GLFW_KEY_LEFT_CONTROL) * up };
-    if (glm::dot(movement, movement) > 0.0f)
-    {
-        cameraPosition += glm::normalize(movement) * movementSpeed * cameraSpeedScale * deltaSeconds;
-    }
-}
-
 void Rasterizer::initVulkan(const char* assetPath)
 {
     createInstance();
@@ -151,7 +108,7 @@ void Rasterizer::initVulkan(const char* assetPath)
 void Rasterizer::createInstance()
 {
     constexpr vk::ApplicationInfo appInfo{
-        .pApplicationName = "hello triangle",
+        .pApplicationName = "rasterizer",
         .applicationVersion = VK_MAKE_VERSION(1, 0, 0),
         .pEngineName = "rasterizer",
         .engineVersion = VK_MAKE_VERSION(1, 0, 0),
@@ -423,6 +380,230 @@ void Rasterizer::createLogicalDevice()
     graphicsQueue = vk::raii::Queue(device, graphicsQueueFamily, 0);
 }
 
+Buffer Rasterizer::createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage, VmaAllocationCreateFlags flags) const
+{
+    VmaAllocationCreateInfo allocationInfo{};
+    allocationInfo.flags = flags;
+    allocationInfo.usage = flags == 0 ? VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE : VMA_MEMORY_USAGE_AUTO;
+    return { allocator.get(), { .size = size, .usage = usage, .sharingMode = vk::SharingMode::eExclusive }, allocationInfo };
+}
+
+vk::raii::CommandBuffer Rasterizer::beginUpload() const
+{
+    auto commands{ device.allocateCommandBuffers({ .commandPool = *commandPool, .level = vk::CommandBufferLevel::ePrimary, .commandBufferCount = 1 }) };
+    auto upload{ std::move(commands.front()) };
+    upload.begin({ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
+    return upload;
+}
+
+void Rasterizer::finishUpload(const vk::raii::CommandBuffer& upload) const
+{
+    upload.end();
+    const auto uploadFence{ device.createFence(vk::FenceCreateInfo{}) };
+    const vk::CommandBufferSubmitInfo commandInfo{ .commandBuffer = *upload };
+    graphicsQueue.submit2(vk::SubmitInfo2{ .commandBufferInfoCount = 1, .pCommandBufferInfos = &commandInfo }, *uploadFence);
+
+    // caller keeps the staging buffer and command buffer alive until submission finishes
+    constexpr auto timeout{ std::numeric_limits<std::uint64_t>::max() };
+    while (device.waitForFences(*uploadFence, vk::True, timeout) == vk::Result::eTimeout)
+    {
+    }
+}
+
+void Rasterizer::createMeshBuffers(const char* assetPath)
+{
+    auto mesh{ loadMesh(assetPath) };
+    if (mesh.bounds)
+    {
+        camera.frameBounds(mesh.bounds->lower, mesh.bounds->upper);
+    }
+    draws = std::move(mesh.draws);
+
+    const auto vertexBytes{ mesh.vertices.size() * sizeof(Vertex) };
+    const auto triangleBytes{ mesh.indices.size() * sizeof(std::uint32_t) };
+    const auto wireframeBytes{ mesh.wireframeIndices.size() * sizeof(std::uint32_t) };
+    const auto indexBytes{ triangleBytes + wireframeBytes };
+
+    const auto staging{ createBuffer(vertexBytes + indexBytes, vk::BufferUsageFlagBits::eTransferSrc, mappedUpload) };
+    auto* data{ static_cast<std::byte*>(staging.mappedData()) };
+    std::memcpy(data, mesh.vertices.data(), vertexBytes);
+    std::memcpy(data + vertexBytes, mesh.indices.data(), triangleBytes);
+    std::memcpy(data + vertexBytes + triangleBytes, mesh.wireframeIndices.data(), wireframeBytes);
+    staging.flush();
+
+    vertexBuffer = createBuffer(vertexBytes, vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eVertexBuffer);
+    indexBuffer = createBuffer(indexBytes, vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eIndexBuffer);
+
+    const auto upload{ beginUpload() };
+    upload.copyBuffer(staging.get(), vertexBuffer.get(), vk::BufferCopy{ .size = vertexBytes });
+    upload.copyBuffer(staging.get(), indexBuffer.get(), vk::BufferCopy{ .srcOffset = vertexBytes, .size = indexBytes });
+
+    constexpr vk::MemoryBarrier2 inputBarrier{
+        .srcStageMask = vk::PipelineStageFlagBits2::eCopy,
+        .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eVertexInput,
+        .dstAccessMask = vk::AccessFlagBits2::eVertexAttributeRead | vk::AccessFlagBits2::eIndexRead
+    };
+    upload.pipelineBarrier2({ .memoryBarrierCount = 1, .pMemoryBarriers = &inputBarrier });
+    finishUpload(upload);
+}
+
+vk::raii::ShaderModule Rasterizer::createShaderModule(const char* path) const
+{
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (file.is_open() == false)
+    {
+        throw std::runtime_error("failed to open shader: " + std::string(path));
+    }
+
+    constexpr auto wordSize{ static_cast<std::streamsize>(sizeof(std::uint32_t)) };
+    const auto byteCount{ static_cast<std::streamoff>(file.tellg()) };
+    if (byteCount <= 0 || byteCount % wordSize != 0 ||
+        byteCount > std::numeric_limits<std::streamsize>::max())
+    {
+        throw std::runtime_error("invalid SPIR-V file size: " + std::string(path));
+    }
+
+    // required by vulkan to store bytecode as aligned 32-bit words
+    std::vector<std::uint32_t> code(static_cast<std::size_t>(byteCount / wordSize));
+    file.seekg(0);
+    file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(byteCount));
+    if (file.fail())
+    {
+        throw std::runtime_error("failed to read shader: " + std::string(path));
+    }
+
+    const vk::ShaderModuleCreateInfo createInfo{
+        .codeSize = code.size() * sizeof(std::uint32_t),
+        .pCode = code.data()
+    };
+    return device.createShaderModule(createInfo);
+}
+
+void Rasterizer::createPipelineLayout()
+{
+    constexpr vk::DescriptorSetLayoutBinding cameraBinding{
+        .binding = 0,
+        .descriptorType = vk::DescriptorType::eUniformBuffer,
+        .descriptorCount = 1,
+        .stageFlags = vk::ShaderStageFlagBits::eVertex
+    };
+    cameraDescriptorLayout = device.createDescriptorSetLayout({ .bindingCount = 1,
+                                                                .pBindings = &cameraBinding });
+    constexpr vk::DescriptorSetLayoutBinding textureBinding{
+        .binding = 0,
+        .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+        .descriptorCount = 1,
+        .stageFlags = vk::ShaderStageFlagBits::eFragment
+    };
+    textureDescriptorLayout = device.createDescriptorSetLayout({ .bindingCount = 1, .pBindings = &textureBinding });
+    const std::array layouts{ *cameraDescriptorLayout, *textureDescriptorLayout };
+    static_assert(sizeof(glm::mat4) == 16 * sizeof(float));
+    constexpr vk::PushConstantRange worldMatrix{
+        .stageFlags = vk::ShaderStageFlagBits::eVertex, .size = sizeof(glm::mat4)
+    };
+    pipelineLayout = device.createPipelineLayout({ .setLayoutCount = static_cast<std::uint32_t>(layouts.size()),
+                                                   .pSetLayouts = layouts.data(),
+                                                   .pushConstantRangeCount = 1,
+                                                   .pPushConstantRanges = &worldMatrix });
+}
+
+void Rasterizer::createGraphicsPipelines()
+{
+    const auto shaderModule{ createShaderModule(RASTERIZER_SHADER_PATH) };
+    std::array shaderStages{
+        vk::PipelineShaderStageCreateInfo{
+            .stage = vk::ShaderStageFlagBits::eVertex, .module = *shaderModule, .pName = "vertMain" },
+        vk::PipelineShaderStageCreateInfo{
+            .stage = vk::ShaderStageFlagBits::eFragment, .module = *shaderModule, .pName = "fragMain" }
+    };
+
+    constexpr vk::VertexInputBindingDescription vertexBinding{
+        .binding = 0, .stride = sizeof(Vertex), .inputRate = vk::VertexInputRate::eVertex
+    };
+    constexpr std::array vertexAttributes{
+        vk::VertexInputAttributeDescription{
+            .location = 0, .binding = 0, .format = vk::Format::eR32G32B32Sfloat, .offset = offsetof(Vertex, position) },
+        vk::VertexInputAttributeDescription{
+            .location = 1, .binding = 0, .format = vk::Format::eR32G32B32Sfloat, .offset = offsetof(Vertex, color) },
+        vk::VertexInputAttributeDescription{
+            .location = 2, .binding = 0, .format = vk::Format::eR32G32Sfloat, .offset = offsetof(Vertex, uv) },
+        vk::VertexInputAttributeDescription{
+            .location = 3, .binding = 0, .format = vk::Format::eR32Uint, .offset = offsetof(Vertex, textured) }
+    };
+    vk::PipelineVertexInputStateCreateInfo vertexInput{
+        .vertexBindingDescriptionCount = 1,
+        .pVertexBindingDescriptions = &vertexBinding,
+        .vertexAttributeDescriptionCount = static_cast<std::uint32_t>(vertexAttributes.size()),
+        .pVertexAttributeDescriptions = vertexAttributes.data()
+    };
+    vk::PipelineInputAssemblyStateCreateInfo inputAssembly{
+        .topology = vk::PrimitiveTopology::eTriangleList,
+        .primitiveRestartEnable = vk::False
+    };
+
+    constexpr std::array dynamicStates{ vk::DynamicState::eViewport, vk::DynamicState::eScissor,
+                                        vk::DynamicState::eCullMode, vk::DynamicState::eFrontFace };
+    const vk::PipelineDynamicStateCreateInfo dynamicState{
+        .dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size()),
+        .pDynamicStates = dynamicStates.data()
+    };
+    constexpr vk::PipelineViewportStateCreateInfo viewportState{ .viewportCount = 1, .scissorCount = 1 };
+
+    constexpr vk::PipelineRasterizationStateCreateInfo rasterization{
+        .depthClampEnable = vk::False,
+        .rasterizerDiscardEnable = vk::False,
+        .polygonMode = vk::PolygonMode::eFill,
+        .cullMode = vk::CullModeFlagBits::eNone,
+        .frontFace = vk::FrontFace::eClockwise,
+        .depthBiasEnable = vk::False,
+        .lineWidth = 1.0f
+    };
+    constexpr vk::PipelineMultisampleStateCreateInfo multisampling{
+        .rasterizationSamples = vk::SampleCountFlagBits::e1,
+        .sampleShadingEnable = vk::False
+    };
+    constexpr vk::PipelineColorBlendAttachmentState colorAttachment{
+        .blendEnable = vk::False,
+        .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                          vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
+    };
+    const vk::PipelineColorBlendStateCreateInfo colorBlending{
+        .logicOpEnable = vk::False,
+        .attachmentCount = 1,
+        .pAttachments = &colorAttachment
+    };
+    constexpr vk::PipelineDepthStencilStateCreateInfo depthState{
+        .depthTestEnable = vk::True,
+        .depthWriteEnable = vk::True,
+        .depthCompareOp = vk::CompareOp::eLess
+    };
+
+    const vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> pipelineInfo{
+        { .stageCount = static_cast<std::uint32_t>(shaderStages.size()),
+          .pStages = shaderStages.data(),
+          .pVertexInputState = &vertexInput,
+          .pInputAssemblyState = &inputAssembly,
+          .pViewportState = &viewportState,
+          .pRasterizationState = &rasterization,
+          .pMultisampleState = &multisampling,
+          .pDepthStencilState = &depthState,
+          .pColorBlendState = &colorBlending,
+          .pDynamicState = &dynamicState,
+          .layout = *pipelineLayout,
+          .renderPass = nullptr },
+        { .colorAttachmentCount = 1, .pColorAttachmentFormats = &swapchainImageFormat, .depthAttachmentFormat = depthFormat }
+    };
+
+    graphicsPipeline = device.createGraphicsPipeline(nullptr, pipelineInfo.get<vk::GraphicsPipelineCreateInfo>());
+
+    shaderStages[0].pName = "wireframeVertMain";
+    shaderStages[1].pName = "wireframeFragMain";
+    vertexInput.vertexAttributeDescriptionCount = 1; // the wireframe shader only needs positions
+    inputAssembly.topology = vk::PrimitiveTopology::eLineList;
+    wireframePipeline = device.createGraphicsPipeline(nullptr, pipelineInfo.get<vk::GraphicsPipelineCreateInfo>());
+}
+
 void Rasterizer::createSwapchain()
 {
     const auto capabilities{ physicalDevice.getSurfaceCapabilitiesKHR(*surface) };
@@ -593,422 +774,6 @@ void Rasterizer::recreateSwapchain()
     {
         createGraphicsPipelines();
     }
-}
-
-vk::raii::ShaderModule Rasterizer::createShaderModule(const char* path) const
-{
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    if (file.is_open() == false)
-    {
-        throw std::runtime_error("failed to open shader: " + std::string(path));
-    }
-
-    constexpr auto wordSize{ static_cast<std::streamsize>(sizeof(std::uint32_t)) };
-    const auto byteCount{ static_cast<std::streamoff>(file.tellg()) };
-    if (byteCount <= 0 || byteCount % wordSize != 0 ||
-        byteCount > std::numeric_limits<std::streamsize>::max())
-    {
-        throw std::runtime_error("invalid SPIR-V file size: " + std::string(path));
-    }
-
-    // required by vulkan to store bytecode as aligned 32-bit words
-    std::vector<std::uint32_t> code(static_cast<std::size_t>(byteCount / wordSize));
-    file.seekg(0);
-    file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(byteCount));
-    if (file.fail())
-    {
-        throw std::runtime_error("failed to read shader: " + std::string(path));
-    }
-
-    const vk::ShaderModuleCreateInfo createInfo{
-        .codeSize = code.size() * sizeof(std::uint32_t),
-        .pCode = code.data()
-    };
-    return device.createShaderModule(createInfo);
-}
-
-void Rasterizer::createPipelineLayout()
-{
-    constexpr vk::DescriptorSetLayoutBinding cameraBinding{
-        .binding = 0,
-        .descriptorType = vk::DescriptorType::eUniformBuffer,
-        .descriptorCount = 1,
-        .stageFlags = vk::ShaderStageFlagBits::eVertex
-    };
-    cameraDescriptorLayout = device.createDescriptorSetLayout({ .bindingCount = 1,
-                                                                .pBindings = &cameraBinding });
-    constexpr vk::DescriptorSetLayoutBinding textureBinding{
-        .binding = 0,
-        .descriptorType = vk::DescriptorType::eCombinedImageSampler,
-        .descriptorCount = 1,
-        .stageFlags = vk::ShaderStageFlagBits::eFragment
-    };
-    textureDescriptorLayout = device.createDescriptorSetLayout({ .bindingCount = 1, .pBindings = &textureBinding });
-    const std::array layouts{ *cameraDescriptorLayout, *textureDescriptorLayout };
-    static_assert(sizeof(glm::mat4) == 16 * sizeof(float));
-    constexpr vk::PushConstantRange worldMatrix{
-        .stageFlags = vk::ShaderStageFlagBits::eVertex, .size = sizeof(glm::mat4)
-    };
-    pipelineLayout = device.createPipelineLayout({ .setLayoutCount = static_cast<std::uint32_t>(layouts.size()),
-                                                   .pSetLayouts = layouts.data(),
-                                                   .pushConstantRangeCount = 1,
-                                                   .pPushConstantRanges = &worldMatrix });
-}
-
-void Rasterizer::createGraphicsPipelines()
-{
-    const auto shaderModule{ createShaderModule(RASTERIZER_SHADER_PATH) };
-    std::array shaderStages{
-        vk::PipelineShaderStageCreateInfo{
-            .stage = vk::ShaderStageFlagBits::eVertex, .module = *shaderModule, .pName = "vertMain" },
-        vk::PipelineShaderStageCreateInfo{
-            .stage = vk::ShaderStageFlagBits::eFragment, .module = *shaderModule, .pName = "fragMain" }
-    };
-
-    constexpr vk::VertexInputBindingDescription vertexBinding{
-        .binding = 0, .stride = sizeof(Vertex), .inputRate = vk::VertexInputRate::eVertex
-    };
-    constexpr std::array vertexAttributes{
-        vk::VertexInputAttributeDescription{
-            .location = 0, .binding = 0, .format = vk::Format::eR32G32B32Sfloat, .offset = offsetof(Vertex, position) },
-        vk::VertexInputAttributeDescription{
-            .location = 1, .binding = 0, .format = vk::Format::eR32G32B32Sfloat, .offset = offsetof(Vertex, color) },
-        vk::VertexInputAttributeDescription{
-            .location = 2, .binding = 0, .format = vk::Format::eR32G32Sfloat, .offset = offsetof(Vertex, uv) },
-        vk::VertexInputAttributeDescription{
-            .location = 3, .binding = 0, .format = vk::Format::eR32Uint, .offset = offsetof(Vertex, textured) }
-    };
-    vk::PipelineVertexInputStateCreateInfo vertexInput{
-        .vertexBindingDescriptionCount = 1,
-        .pVertexBindingDescriptions = &vertexBinding,
-        .vertexAttributeDescriptionCount = static_cast<std::uint32_t>(vertexAttributes.size()),
-        .pVertexAttributeDescriptions = vertexAttributes.data()
-    };
-    vk::PipelineInputAssemblyStateCreateInfo inputAssembly{
-        .topology = vk::PrimitiveTopology::eTriangleList,
-        .primitiveRestartEnable = vk::False
-    };
-
-    constexpr std::array dynamicStates{ vk::DynamicState::eViewport, vk::DynamicState::eScissor,
-                                        vk::DynamicState::eCullMode, vk::DynamicState::eFrontFace };
-    const vk::PipelineDynamicStateCreateInfo dynamicState{
-        .dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size()),
-        .pDynamicStates = dynamicStates.data()
-    };
-    constexpr vk::PipelineViewportStateCreateInfo viewportState{ .viewportCount = 1, .scissorCount = 1 };
-
-    constexpr vk::PipelineRasterizationStateCreateInfo rasterization{
-        .depthClampEnable = vk::False,
-        .rasterizerDiscardEnable = vk::False,
-        .polygonMode = vk::PolygonMode::eFill,
-        .cullMode = vk::CullModeFlagBits::eNone,
-        .frontFace = vk::FrontFace::eClockwise,
-        .depthBiasEnable = vk::False,
-        .lineWidth = 1.0f
-    };
-    constexpr vk::PipelineMultisampleStateCreateInfo multisampling{
-        .rasterizationSamples = vk::SampleCountFlagBits::e1,
-        .sampleShadingEnable = vk::False
-    };
-    constexpr vk::PipelineColorBlendAttachmentState colorAttachment{
-        .blendEnable = vk::False,
-        .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
-                          vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
-    };
-    const vk::PipelineColorBlendStateCreateInfo colorBlending{
-        .logicOpEnable = vk::False,
-        .attachmentCount = 1,
-        .pAttachments = &colorAttachment
-    };
-    constexpr vk::PipelineDepthStencilStateCreateInfo depthState{
-        .depthTestEnable = vk::True,
-        .depthWriteEnable = vk::True,
-        .depthCompareOp = vk::CompareOp::eLess
-    };
-
-    const vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> pipelineInfo{
-        { .stageCount = static_cast<std::uint32_t>(shaderStages.size()),
-          .pStages = shaderStages.data(),
-          .pVertexInputState = &vertexInput,
-          .pInputAssemblyState = &inputAssembly,
-          .pViewportState = &viewportState,
-          .pRasterizationState = &rasterization,
-          .pMultisampleState = &multisampling,
-          .pDepthStencilState = &depthState,
-          .pColorBlendState = &colorBlending,
-          .pDynamicState = &dynamicState,
-          .layout = *pipelineLayout,
-          .renderPass = nullptr },
-        { .colorAttachmentCount = 1, .pColorAttachmentFormats = &swapchainImageFormat, .depthAttachmentFormat = depthFormat }
-    };
-
-    graphicsPipeline = device.createGraphicsPipeline(nullptr, pipelineInfo.get<vk::GraphicsPipelineCreateInfo>());
-
-    shaderStages[0].pName = "wireframeVertMain";
-    shaderStages[1].pName = "wireframeFragMain";
-    vertexInput.vertexAttributeDescriptionCount = 1; // The wireframe shader only needs positions.
-    inputAssembly.topology = vk::PrimitiveTopology::eLineList;
-    wireframePipeline = device.createGraphicsPipeline(nullptr, pipelineInfo.get<vk::GraphicsPipelineCreateInfo>());
-}
-
-Buffer Rasterizer::createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage, VmaAllocationCreateFlags flags) const
-{
-    VmaAllocationCreateInfo allocationInfo{};
-    allocationInfo.flags = flags;
-    allocationInfo.usage = flags == 0 ? VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE : VMA_MEMORY_USAGE_AUTO;
-    return { allocator.get(), { .size = size, .usage = usage, .sharingMode = vk::SharingMode::eExclusive }, allocationInfo };
-}
-
-vk::raii::CommandBuffer Rasterizer::beginUpload() const
-{
-    auto commands{ device.allocateCommandBuffers({ .commandPool = *commandPool, .level = vk::CommandBufferLevel::ePrimary, .commandBufferCount = 1 }) };
-    auto upload{ std::move(commands.front()) };
-    upload.begin({ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
-    return upload;
-}
-
-void Rasterizer::finishUpload(const vk::raii::CommandBuffer& upload) const
-{
-    upload.end();
-    const auto uploadFence{ device.createFence(vk::FenceCreateInfo{}) };
-    const vk::CommandBufferSubmitInfo commandInfo{ .commandBuffer = *upload };
-    graphicsQueue.submit2(vk::SubmitInfo2{ .commandBufferInfoCount = 1, .pCommandBufferInfos = &commandInfo }, *uploadFence);
-
-    // caller keeps the staging buffer and command buffer alive until submission finishes
-    constexpr auto timeout{ std::numeric_limits<std::uint64_t>::max() };
-    while (device.waitForFences(*uploadFence, vk::True, timeout) == vk::Result::eTimeout);
-}
-
-Rasterizer::Draw Rasterizer::appendModel(const char* path, std::vector<Vertex>& vertices,
-                                         std::vector<std::uint32_t>& indices,
-                                         std::vector<std::uint32_t>& wireframeIndices) const
-{
-    tinyobj::attrib_t attributes{};
-    std::vector<tinyobj::shape_t> shapes{};
-    std::vector<tinyobj::material_t> materials{};
-    std::string warning{};
-    std::string error{};
-    const auto materialDirectory{ std::filesystem::path(path).parent_path().string() };
-    if (tinyobj::LoadObj(&attributes, &shapes, &materials, &warning, &error, path, materialDirectory.c_str()) == false)
-    {
-        throw std::runtime_error(std::format("failed to load obj '{}': {}", path, error));
-    }
-    if (warning.empty() == false)
-    {
-        std::print(stderr, "obj warning ({}): {}\n", path, warning);
-    }
-
-    const auto vertexCount{ attributes.vertices.size() / 3 };
-    const auto texcoordCount{ attributes.texcoords.size() / 2 };
-    constexpr auto maxCount{ std::numeric_limits<std::uint32_t>::max() };
-    if (vertexCount == 0)
-    {
-        throw std::runtime_error(std::format("obj '{}' has no vertices", path));
-    }
-    const auto positionAt{ [&attributes](std::size_t index)
-                           {
-                               const auto base{ 3 * index };
-                               return glm::vec3{ attributes.vertices[base], attributes.vertices[base + 1],
-                                                 attributes.vertices[base + 2] };
-                           } };
-    auto lower{ glm::vec3(std::numeric_limits<float>::max()) };
-    auto upper{ glm::vec3(std::numeric_limits<float>::lowest()) };
-    for (std::size_t i{}; i < vertexCount; ++i)
-    {
-        const auto position{ positionAt(i) };
-        if (std::isfinite(position.x) == false || std::isfinite(position.y) == false || std::isfinite(position.z) == false)
-        {
-            throw std::runtime_error(std::format("obj '{}' has a non-finite vertex position", path));
-        }
-        lower = glm::min(lower, position);
-        upper = glm::max(upper, position);
-    }
-
-    const auto extent{ upper - lower };
-    const auto longestSide{ std::max({ extent.x, extent.y, extent.z }) };
-    if (longestSide <= 0.0f || std::isfinite(longestSide) == false)
-    {
-        throw std::runtime_error(std::format("obj '{}' has unsupported bounds", path));
-    }
-    const auto center{ lower + extent * 0.5f };
-
-    const auto firstIndex{ indices.size() };
-    const auto firstWireIndex{ wireframeIndices.size() };
-    // obj position can have different UVs on either side of a seam
-    std::map<std::pair<int, int>, std::uint32_t> verticesByIndex{};
-    std::set<std::pair<int, int>> wireframeEdges{};
-    for (const auto& shape : shapes)
-    {
-        const auto& mesh{ shape.mesh };
-        if (std::ranges::any_of(mesh.num_face_vertices, [](auto count)
-                                { return count != 3; }))
-        {
-            throw std::runtime_error(std::format("obj '{}' contains a face that could not be triangulated", path));
-        }
-        if (mesh.indices.size() > maxCount - indices.size())
-        {
-            throw std::runtime_error(std::format("obj '{}' exceeds the index limit", path));
-        }
-        for (std::size_t i{}; i < mesh.indices.size(); i += 3)
-        {
-            const std::span triangle{ mesh.indices.data() + i, 3 };
-            bool textured{ true };
-            for (const auto& index : triangle)
-            {
-                if (index.vertex_index < 0 || static_cast<std::size_t>(index.vertex_index) >= vertexCount)
-                {
-                    throw std::runtime_error(std::format("obj '{}' references an invalid vertex", path));
-                }
-                if (index.texcoord_index == -1)
-                {
-                    textured = false;
-                }
-                else if (index.texcoord_index < 0 || static_cast<std::size_t>(index.texcoord_index) >= texcoordCount)
-                {
-                    throw std::runtime_error(std::format("obj '{}' references an invalid texture coordinate", path));
-                }
-            }
-
-            // partially mapped triangle uses vertex colors for all three corners
-            const auto triangleStart{ indices.size() };
-            for (const auto& index : triangle)
-            {
-                const int uvIndex{ textured ? index.texcoord_index : -1 };
-                const auto [entry, inserted]{ verticesByIndex.try_emplace(
-                    std::pair{ index.vertex_index, uvIndex }, static_cast<std::uint32_t>(vertices.size())) };
-                if (inserted)
-                {
-                    if (vertices.size() >= maxCount)
-                    {
-                        throw std::runtime_error(std::format("obj '{}' exceeds the vertex limit", path));
-                    }
-                    const auto positionIndex{ static_cast<std::size_t>(index.vertex_index) };
-                    glm::vec3 color{ 1.0f };
-                    if (attributes.colors.size() == attributes.vertices.size())
-                    {
-                        const auto base{ 3 * positionIndex };
-                        color = { attributes.colors[base], attributes.colors[base + 1], attributes.colors[base + 2] };
-                    }
-                    glm::vec2 uv{ 0.0f };
-                    if (textured)
-                    {
-                        const auto base{ 2 * static_cast<std::size_t>(uvIndex) };
-                        // obj v starts at the bottom and stb_image decodes the top row first
-                        uv = { attributes.texcoords[base], 1.0f - attributes.texcoords[base + 1] };
-                        if (std::isfinite(uv.x) == false || std::isfinite(uv.y) == false)
-                        {
-                            throw std::runtime_error(std::format("obj '{}' has a nonfinite texture coordinate", path));
-                        }
-                    }
-                    vertices.push_back({ (positionAt(positionIndex) - center) / longestSide, color, uv,
-                                         static_cast<std::uint32_t>(textured) });
-                }
-                indices.push_back(entry->second);
-            }
-
-            // key each undirected edge by obj positions so UV splits are not duplicated
-            for (std::size_t corner{}; corner < triangle.size(); ++corner)
-            {
-                const auto next{ (corner + 1) % triangle.size() };
-                const auto [low, high]{ std::minmax(triangle[corner].vertex_index, triangle[next].vertex_index) };
-                if (wireframeEdges.emplace(low, high).second)
-                {
-                    wireframeIndices.push_back(indices[triangleStart + corner]);
-                    wireframeIndices.push_back(indices[triangleStart + next]);
-                }
-            }
-        }
-    }
-    if (indices.size() == firstIndex)
-    {
-        throw std::runtime_error(std::format("obj '{}' has no faces", path));
-    }
-
-    // signed volume identifies the global winding of a consistently oriented shell
-    // near-zero volume (like a flat model) has no reliable orientation so keep it two-sided
-    double signedVolume{};
-    double absoluteVolume{};
-    for (std::size_t i{ firstIndex }; i < indices.size(); i += 3)
-    {
-        const glm::dvec3 a{ vertices[indices[i]].position };
-        const glm::dvec3 b{ vertices[indices[i + 1]].position };
-        const glm::dvec3 c{ vertices[indices[i + 2]].position };
-        const double volume{ glm::dot(a, glm::cross(b, c)) };
-        signedVolume += volume;
-        absoluteVolume += std::abs(volume);
-    }
-    std::optional<vk::FrontFace> frontFace{};
-    if (absoluteVolume > 0.0 && std::abs(signedVolume) > absoluteVolume * 1e-6)
-    {
-        frontFace = signedVolume > 0.0 ? vk::FrontFace::eCounterClockwise : vk::FrontFace::eClockwise;
-    }
-    return { { static_cast<std::uint32_t>(firstIndex),
-               static_cast<std::uint32_t>(indices.size() - firstIndex),
-               static_cast<std::uint32_t>(firstWireIndex),
-               static_cast<std::uint32_t>(wireframeIndices.size() - firstWireIndex) },
-             frontFace };
-}
-
-void Rasterizer::createMeshBuffers(const char* assetPath)
-{
-    std::vector<Vertex> vertices{};
-    std::vector<std::uint32_t> indices{};
-    std::vector<std::uint32_t> wireframeIndices{};
-    const auto extension{ std::filesystem::path(assetPath).extension() };
-    if (extension == ".obj")
-    {
-        draws.push_back(appendModel(assetPath, vertices, indices, wireframeIndices));
-    }
-    else
-    {
-        auto scene{ appendGltf(assetPath, extension == ".glb", vertices, indices, wireframeIndices) };
-        draws.reserve(scene.draws.size());
-        for (const auto& range : scene.draws)
-        {
-            draws.push_back({ range, std::nullopt });
-        }
-        updateCameraFarPlane(scene.lower, scene.upper);
-    }
-
-    if (wireframeIndices.size() > std::numeric_limits<std::uint32_t>::max() - indices.size())
-    {
-        throw std::runtime_error("mesh exceeds the combined triangle and wireframe index limit");
-    }
-
-    const auto vertexBytes{ vertices.size() * sizeof(Vertex) };
-
-    // wireframe indices follow the triangle indices in the same buffer
-    for (auto& draw : draws)
-    {
-        draw.range.firstWireIndex += static_cast<std::uint32_t>(indices.size());
-    }
-
-    const auto triangleBytes{ indices.size() * sizeof(indices[0]) };
-    const auto wireframeBytes{ wireframeIndices.size() * sizeof(wireframeIndices[0]) };
-    const auto indexBytes{ triangleBytes + wireframeBytes };
-
-    const auto staging{ createBuffer(vertexBytes + indexBytes, vk::BufferUsageFlagBits::eTransferSrc, mappedUpload) };
-    auto* data{ static_cast<std::byte*>(staging.mappedData()) };
-    std::memcpy(data, vertices.data(), vertexBytes);
-    std::memcpy(data + vertexBytes, indices.data(), triangleBytes);
-    std::memcpy(data + vertexBytes + triangleBytes, wireframeIndices.data(), wireframeBytes);
-    staging.flush();
-
-    vertexBuffer = createBuffer(vertexBytes, vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eVertexBuffer);
-    indexBuffer = createBuffer(indexBytes, vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eIndexBuffer);
-
-    const auto upload{ beginUpload() };
-    upload.copyBuffer(staging.get(), vertexBuffer.get(), vk::BufferCopy{ .size = vertexBytes });
-    upload.copyBuffer(staging.get(), indexBuffer.get(), vk::BufferCopy{ .srcOffset = vertexBytes, .size = indexBytes });
-
-    constexpr vk::MemoryBarrier2 inputBarrier{
-        .srcStageMask = vk::PipelineStageFlagBits2::eCopy,
-        .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
-        .dstStageMask = vk::PipelineStageFlagBits2::eVertexInput,
-        .dstAccessMask = vk::AccessFlagBits2::eVertexAttributeRead | vk::AccessFlagBits2::eIndexRead
-    };
-    upload.pipelineBarrier2({ .memoryBarrierCount = 1, .pMemoryBarriers = &inputBarrier });
-    finishUpload(upload);
 }
 
 void Rasterizer::createTexture()
@@ -1218,33 +983,11 @@ void Rasterizer::createCameraDescriptors()
     }
 }
 
-void Rasterizer::updateCameraFarPlane(const glm::vec3& lower, const glm::vec3& upper)
-{
-    const glm::dvec3 halfSize{ (glm::dvec3(upper) - glm::dvec3(lower)) * 0.5 };
-    const auto radius{ glm::length(halfSize) };
-    const auto farthestCorner{ glm::max(glm::abs(glm::dvec3(lower)), glm::abs(glm::dvec3(upper))) };
-    cameraFarPlane = static_cast<float>(std::max(100.0 * cameraSize, 2.0 * glm::length(farthestCorner)));
-    if (radius <= 0.0 || !std::isfinite(cameraFarPlane))
-    {
-        throw std::runtime_error("glTF scene bounds cannot be framed");
-    }
-}
-
 void Rasterizer::updateCameraUniform(const Buffer& uniform) const
 {
     static_assert(sizeof(glm::mat4) == 16 * sizeof(float));
-    const glm::vec3 lookDirection{
-        std::sin(cameraYaw) * std::cos(cameraPitch),
-        std::sin(cameraPitch),
-        -std::cos(cameraYaw) * std::cos(cameraPitch)
-    };
-    const auto view{ glm::lookAtRH(glm::vec3{ 0.0f }, lookDirection, { 0.0f, 1.0f, 0.0f }) *
-                     glm::translate(glm::mat4{ 1.0f }, -cameraPosition) };
     const auto aspect{ static_cast<float>(swapchainExtent.width) / static_cast<float>(swapchainExtent.height) };
-    auto projection{ glm::perspectiveRH_ZO(glm::radians(verticalFovDegrees), aspect,
-                                           0.1f * cameraSize, cameraFarPlane) };
-    projection[1][1] *= -1.0f; // vulkan's framebuffer Y points down
-    const auto viewProjection{ projection * view };
+    const auto viewProjection{ camera.viewProjection(aspect) };
 
     // frame fence has signaled so the gpu is no longer reading this buffer
     std::memcpy(uniform.mappedData(), &viewProjection[0][0], sizeof(viewProjection));
@@ -1409,7 +1152,8 @@ void Rasterizer::recordCommandBuffer(const FrameResources& frame, std::uint32_t 
         const auto& range{ draw.range };
         const auto frontFace{ wireframe ? std::nullopt : draw.frontFace };
         commandBuffer.setCullMode(frontFace ? vk::CullModeFlagBits::eBack : vk::CullModeFlagBits::eNone);
-        commandBuffer.setFrontFace(frontFace.value_or(vk::FrontFace::eCounterClockwise));
+        commandBuffer.setFrontFace(frontFace == FaceWinding::Clockwise ? vk::FrontFace::eClockwise
+                                                                       : vk::FrontFace::eCounterClockwise);
         commandBuffer.pushConstants(*pipelineLayout, vk::ShaderStageFlagBits::eVertex, 0,
                                     sizeof(range.world), &range.world);
         commandBuffer.drawIndexed(wireframe ? range.wireIndexCount : range.indexCount, 1,

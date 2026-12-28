@@ -5,7 +5,7 @@
 ### Vulkan Rasterizer in C++23
 
 <p align="center">
-  
+
 <img src="assets/progress/08%29%20cornell%20box.png" width="47%" alt="cornell box" />
 <img src="assets/progress/10%29%20bistro.png" width="52%" alt="bistro" />
 

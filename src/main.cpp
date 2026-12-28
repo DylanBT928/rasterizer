@@ -2,6 +2,7 @@
 
 #include <vulkan/vulkan_raii.hpp>
 
+#include <exception>
 #include <filesystem>
 #include <print>
 

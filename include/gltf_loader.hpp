@@ -1,20 +1,9 @@
 #pragma once
 
-#include "vertex.hpp"
-
-#include <glm/mat4x4.hpp>
+#include "scene.hpp"
 
 #include <cstdint>
 #include <vector>
-
-struct DrawRange
-{
-    std::uint32_t firstIndex{};
-    std::uint32_t indexCount{};
-    std::uint32_t firstWireIndex{};
-    std::uint32_t wireIndexCount{};
-    glm::mat4 world{ 1.0f };
-};
 
 struct GltfScene
 {
