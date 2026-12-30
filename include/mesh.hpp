@@ -1,5 +1,6 @@
 #pragma once
 
+#include "material.hpp"
 #include "scene.hpp"
 
 #include <cstdint>
@@ -10,6 +11,8 @@ struct MeshDraw
 {
     DrawRange range;
     std::optional<FaceWinding> frontFace{};
+    std::uint32_t materialIndex{};
+    bool hasTexcoords{};
 };
 
 struct MeshData
@@ -18,6 +21,8 @@ struct MeshData
     std::vector<std::uint32_t> indices;
     std::vector<std::uint32_t> wireframeIndices;
     std::vector<MeshDraw> draws;
+    std::vector<Material> materials;
+    std::vector<TextureData> textures;
     std::optional<SceneBounds> bounds;
 };
 

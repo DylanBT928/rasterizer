@@ -1,6 +1,7 @@
 #pragma once
 
 #include "camera.hpp"
+#include "draw_order.hpp"
 #include "glfw_guard.hpp"
 #include "gpu_memory.hpp"
 #include "mesh.hpp"
@@ -53,6 +54,14 @@ class Rasterizer
         std::optional<DepthAttachment> depth{};
     };
 
+    struct SampledTexture
+    {
+        Image image{};
+        vk::raii::ImageView view{ nullptr };
+        vk::raii::Sampler sampler{ nullptr };
+        vk::raii::DescriptorSet descriptor{ nullptr };
+    };
+
     void initVulkan(const char* assetPath);
 
     void createInstance();
@@ -83,14 +92,16 @@ class Rasterizer
     Buffer createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage, VmaAllocationCreateFlags flags = 0) const;
     vk::raii::CommandBuffer beginUpload() const;
     void finishUpload(const vk::raii::CommandBuffer& upload) const;
-    void createMeshBuffers(const char* assetPath);
-    void createTexture();
+    void createMeshBuffers(MeshData& mesh);
+    void createTextures(std::vector<TextureData>& sources);
+    SampledTexture uploadTexture(const TextureData& source);
     void createFrameResources();
     void createCameraDescriptors();
     void createPresentSemaphores();
     void updateCameraUniform(const Buffer& uniform) const;
     bool drawFrame();
     void recordCommandBuffer(const FrameResources& frame, std::uint32_t imageIndex) const;
+    void recordDraw(const vk::raii::CommandBuffer& commandBuffer, const MeshDraw& draw, bool wireframe) const;
     static void transitionImage(const vk::raii::CommandBuffer& commandBuffer, const vk::ImageMemoryBarrier2& barrier);
 
 #ifdef NDEBUG
@@ -135,6 +146,7 @@ class Rasterizer
     vk::raii::DescriptorSetLayout textureDescriptorLayout{ nullptr };
     vk::raii::PipelineLayout pipelineLayout{ nullptr };
     vk::raii::Pipeline graphicsPipeline{ nullptr };
+    vk::raii::Pipeline blendPipeline{ nullptr };
     vk::raii::Pipeline wireframePipeline{ nullptr };
     RenderMode renderMode{ RenderMode::Default };
     bool framerateUnlocked{};
@@ -142,13 +154,12 @@ class Rasterizer
     Buffer vertexBuffer{};
     Buffer indexBuffer{};
     std::vector<MeshDraw> draws{};
+    std::vector<DrawOrderInfo> drawOrderInfo{};
+    std::vector<Material> materials{};
 
     vk::raii::CommandPool commandPool{ nullptr };
-    Image textureImage{};
-    vk::raii::ImageView textureView{ nullptr };
-    vk::raii::Sampler textureSampler{ nullptr };
     vk::raii::DescriptorPool textureDescriptorPool{ nullptr };
-    vk::raii::DescriptorSet textureDescriptor{ nullptr };
+    std::vector<SampledTexture> textures{};
     vk::raii::DescriptorPool cameraDescriptorPool{ nullptr };
     std::array<FrameResources, maxFramesInFlight> frames{};
     int currentFrame{};

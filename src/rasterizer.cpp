@@ -14,7 +14,6 @@
 #include <fstream>
 #include <limits>
 #include <map>
-#include <memory>
 #include <optional>
 #include <print>
 #include <stdexcept>
@@ -22,6 +21,21 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+struct DrawPushConstants
+{
+    glm::mat4 world;
+    glm::vec4 baseColorFactor;
+    glm::vec4 uvTransform;
+    float alphaCutoff;
+    std::uint32_t alphaMode;
+    std::uint32_t hasTexture;
+};
+
+static_assert(offsetof(DrawPushConstants, baseColorFactor) == 64);
+static_assert(offsetof(DrawPushConstants, uvTransform) == 80);
+static_assert(offsetof(DrawPushConstants, alphaCutoff) == 96);
+static_assert(sizeof(DrawPushConstants) <= 128);
 
 Rasterizer::Rasterizer(const char* assetPath)
 {
@@ -100,8 +114,9 @@ void Rasterizer::initVulkan(const char* assetPath)
     createPipelineLayout();
     createGraphicsPipelines();
     createFrameResources();
-    createMeshBuffers(assetPath);
-    createTexture();
+    auto mesh{ loadMesh(assetPath) };
+    createMeshBuffers(mesh);
+    createTextures(mesh.textures);
     createCameraDescriptors();
 }
 
@@ -410,14 +425,15 @@ void Rasterizer::finishUpload(const vk::raii::CommandBuffer& upload) const
     }
 }
 
-void Rasterizer::createMeshBuffers(const char* assetPath)
+void Rasterizer::createMeshBuffers(MeshData& mesh)
 {
-    auto mesh{ loadMesh(assetPath) };
     if (mesh.bounds)
     {
         camera.frameBounds(mesh.bounds->lower, mesh.bounds->upper);
     }
+    drawOrderInfo = analyzeDrawOrder(mesh);
     draws = std::move(mesh.draws);
+    materials = std::move(mesh.materials);
 
     const auto vertexBytes{ mesh.vertices.size() * sizeof(Vertex) };
     const auto triangleBytes{ mesh.indices.size() * sizeof(std::uint32_t) };
@@ -499,13 +515,14 @@ void Rasterizer::createPipelineLayout()
     textureDescriptorLayout = device.createDescriptorSetLayout({ .bindingCount = 1, .pBindings = &textureBinding });
     const std::array layouts{ *cameraDescriptorLayout, *textureDescriptorLayout };
     static_assert(sizeof(glm::mat4) == 16 * sizeof(float));
-    constexpr vk::PushConstantRange worldMatrix{
-        .stageFlags = vk::ShaderStageFlagBits::eVertex, .size = sizeof(glm::mat4)
+    constexpr vk::PushConstantRange drawConstants{
+        .stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment,
+        .size = sizeof(DrawPushConstants)
     };
     pipelineLayout = device.createPipelineLayout({ .setLayoutCount = static_cast<std::uint32_t>(layouts.size()),
                                                    .pSetLayouts = layouts.data(),
                                                    .pushConstantRangeCount = 1,
-                                                   .pPushConstantRanges = &worldMatrix });
+                                                   .pPushConstantRanges = &drawConstants });
 }
 
 void Rasterizer::createGraphicsPipelines()
@@ -525,11 +542,9 @@ void Rasterizer::createGraphicsPipelines()
         vk::VertexInputAttributeDescription{
             .location = 0, .binding = 0, .format = vk::Format::eR32G32B32Sfloat, .offset = offsetof(Vertex, position) },
         vk::VertexInputAttributeDescription{
-            .location = 1, .binding = 0, .format = vk::Format::eR32G32B32Sfloat, .offset = offsetof(Vertex, color) },
+            .location = 1, .binding = 0, .format = vk::Format::eR32G32B32A32Sfloat, .offset = offsetof(Vertex, color) },
         vk::VertexInputAttributeDescription{
-            .location = 2, .binding = 0, .format = vk::Format::eR32G32Sfloat, .offset = offsetof(Vertex, uv) },
-        vk::VertexInputAttributeDescription{
-            .location = 3, .binding = 0, .format = vk::Format::eR32Uint, .offset = offsetof(Vertex, textured) }
+            .location = 2, .binding = 0, .format = vk::Format::eR32G32Sfloat, .offset = offsetof(Vertex, uv) }
     };
     vk::PipelineVertexInputStateCreateInfo vertexInput{
         .vertexBindingDescriptionCount = 1,
@@ -563,7 +578,7 @@ void Rasterizer::createGraphicsPipelines()
         .rasterizationSamples = vk::SampleCountFlagBits::e1,
         .sampleShadingEnable = vk::False
     };
-    constexpr vk::PipelineColorBlendAttachmentState colorAttachment{
+    vk::PipelineColorBlendAttachmentState colorAttachment{
         .blendEnable = vk::False,
         .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
                           vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
@@ -573,7 +588,7 @@ void Rasterizer::createGraphicsPipelines()
         .attachmentCount = 1,
         .pAttachments = &colorAttachment
     };
-    constexpr vk::PipelineDepthStencilStateCreateInfo depthState{
+    vk::PipelineDepthStencilStateCreateInfo depthState{
         .depthTestEnable = vk::True,
         .depthWriteEnable = vk::True,
         .depthCompareOp = vk::CompareOp::eLess
@@ -597,8 +612,18 @@ void Rasterizer::createGraphicsPipelines()
 
     graphicsPipeline = device.createGraphicsPipeline(nullptr, pipelineInfo.get<vk::GraphicsPipelineCreateInfo>());
 
+    colorAttachment.blendEnable = vk::True;
+    colorAttachment.srcColorBlendFactor = vk::BlendFactor::eSrcAlpha;
+    colorAttachment.dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha;
+    colorAttachment.srcAlphaBlendFactor = vk::BlendFactor::eOne;
+    colorAttachment.dstAlphaBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha;
+    depthState.depthWriteEnable = vk::False;
+    blendPipeline = device.createGraphicsPipeline(nullptr, pipelineInfo.get<vk::GraphicsPipelineCreateInfo>());
+
     shaderStages[0].pName = "wireframeVertMain";
     shaderStages[1].pName = "wireframeFragMain";
+    colorAttachment.blendEnable = vk::False;
+    depthState.depthWriteEnable = vk::True;
     vertexInput.vertexAttributeDescriptionCount = 1; // the wireframe shader only needs positions
     inputAssembly.topology = vk::PrimitiveTopology::eLineList;
     wireframePipeline = device.createGraphicsPipeline(nullptr, pipelineInfo.get<vk::GraphicsPipelineCreateInfo>());
@@ -776,35 +801,45 @@ void Rasterizer::recreateSwapchain()
     }
 }
 
-void Rasterizer::createTexture()
+void Rasterizer::createTextures(std::vector<TextureData>& sources)
 {
-    int imageWidth{}, imageHeight{};
-    const std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels{
-        stbi_load(RASTERIZER_TEXTURE_PATH, &imageWidth, &imageHeight, nullptr, STBI_rgb_alpha), stbi_image_free
-    };
-    if (pixels == nullptr)
+    const auto count{ static_cast<std::uint32_t>(sources.size() + 1) };
+    const vk::DescriptorPoolSize poolSize{ .type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = count };
+    textureDescriptorPool = device.createDescriptorPool({ .flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
+                                                          .maxSets = count,
+                                                          .poolSizeCount = 1,
+                                                          .pPoolSizes = &poolSize });
+    textures.reserve(count);
+    TextureData white{ .width = 1, .height = 1, .pixels = { 255, 255, 255, 255 } };
+    textures.push_back(uploadTexture(white));
+    for (auto& source : sources)
     {
-        throw std::runtime_error(std::format("failed to decode texture '{}': {}", RASTERIZER_TEXTURE_PATH,
-                                             stbi_failure_reason()));
+        textures.push_back(uploadTexture(source));
+        source = {};
     }
+}
+
+Rasterizer::SampledTexture Rasterizer::uploadTexture(const TextureData& source)
+{
     const auto maxDimension{ physicalDevice.getProperties().limits.maxImageDimension2D };
-    if (imageWidth <= 0 || imageHeight <= 0 ||
-        static_cast<std::uint32_t>(imageWidth) > maxDimension || static_cast<std::uint32_t>(imageHeight) > maxDimension)
+    if (source.width == 0 || source.height == 0 || source.width > maxDimension || source.height > maxDimension ||
+        source.pixels.size() != static_cast<std::size_t>(source.width) * source.height * 4)
     {
-        throw std::runtime_error(std::format("unsupported dimensions for texture '{}'", RASTERIZER_TEXTURE_PATH));
+        throw std::runtime_error("invalid or unsupported base-color texture dimensions");
     }
-    const auto byteCount{ static_cast<std::size_t>(imageWidth) * imageHeight * STBI_rgb_alpha };
+    const auto byteCount{ source.pixels.size() };
     auto staging{ createBuffer(byteCount, vk::BufferUsageFlagBits::eTransferSrc, mappedUpload) };
-    std::memcpy(staging.mappedData(), pixels.get(), byteCount);
+    std::memcpy(staging.mappedData(), source.pixels.data(), byteCount);
     staging.flush();
 
     constexpr auto format{ vk::Format::eR8G8B8A8Srgb };
-    const vk::Extent3D extent{ static_cast<std::uint32_t>(imageWidth), static_cast<std::uint32_t>(imageHeight), 1 };
+    const vk::Extent3D extent{ source.width, source.height, 1 };
     const auto features{ physicalDevice.getFormatProperties(format).optimalTilingFeatures };
     constexpr auto linearFilter{ vk::FormatFeatureFlagBits::eSampledImageFilterLinear };
     constexpr auto blitFeatures{ vk::FormatFeatureFlagBits::eBlitSrc | vk::FormatFeatureFlagBits::eBlitDst | linearFilter };
-    const auto mipLevels{ (features & blitFeatures) == blitFeatures ? std::bit_width(std::max(extent.width, extent.height))
-                                                                    : 1u };
+    const auto mipLevels{ source.mipmapped && (features & blitFeatures) == blitFeatures
+                              ? std::bit_width(std::max(extent.width, extent.height))
+                              : 1u };
     auto usage{ vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled };
     if (mipLevels > 1)
     {
@@ -815,16 +850,17 @@ void Rasterizer::createTexture()
     };
     VmaAllocationCreateInfo allocationInfo{};
     allocationInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    textureImage = Image{ allocator.get(),
-                          { .imageType = vk::ImageType::e2D,
-                            .format = format,
-                            .extent = extent,
-                            .mipLevels = mipLevels,
-                            .arrayLayers = 1,
-                            .samples = vk::SampleCountFlagBits::e1,
-                            .tiling = vk::ImageTiling::eOptimal,
-                            .usage = usage },
-                          allocationInfo };
+    SampledTexture texture{};
+    texture.image = Image{ allocator.get(),
+                           { .imageType = vk::ImageType::e2D,
+                             .format = format,
+                             .extent = extent,
+                             .mipLevels = mipLevels,
+                             .arrayLayers = 1,
+                             .samples = vk::SampleCountFlagBits::e1,
+                             .tiling = vk::ImageTiling::eOptimal,
+                             .usage = usage },
+                           allocationInfo };
 
     constexpr auto dstLayout{ vk::ImageLayout::eTransferDstOptimal };
     constexpr auto srcLayout{ vk::ImageLayout::eTransferSrcOptimal };
@@ -837,7 +873,7 @@ void Rasterizer::createTexture()
                               .newLayout = dstLayout,
                               .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
                               .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
-                              .image = textureImage.get(),
+                              .image = texture.image.get(),
                               .subresourceRange = colorRange });
     const auto mipLayers{ [](std::uint32_t level)
                           {
@@ -845,10 +881,10 @@ void Rasterizer::createTexture()
                                                                  .mipLevel = level,
                                                                  .layerCount = 1 };
                           } };
-    upload.copyBufferToImage(staging.get(), textureImage.get(), dstLayout,
+    upload.copyBufferToImage(staging.get(), texture.image.get(), dstLayout,
                              vk::BufferImageCopy{ .imageSubresource = mipLayers(0), .imageExtent = extent });
 
-    vk::Offset3D mipEnd{ imageWidth, imageHeight, 1 };
+    vk::Offset3D mipEnd{ static_cast<std::int32_t>(source.width), static_cast<std::int32_t>(source.height), 1 };
     for (std::uint32_t level{ 1 }; level < mipLevels; ++level)
     {
         auto sourceRange{ colorRange };
@@ -862,7 +898,7 @@ void Rasterizer::createTexture()
                                   .newLayout = srcLayout,
                                   .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
                                   .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
-                                  .image = textureImage.get(),
+                                  .image = texture.image.get(),
                                   .subresourceRange = sourceRange });
         const vk::Offset3D nextEnd{ std::max(mipEnd.x / 2, 1), std::max(mipEnd.y / 2, 1), 1 };
         const vk::ImageBlit blit{
@@ -871,7 +907,7 @@ void Rasterizer::createTexture()
             .dstSubresource = mipLayers(level),
             .dstOffsets = std::array{ vk::Offset3D{}, nextEnd }
         };
-        upload.blitImage(textureImage.get(), srcLayout, textureImage.get(), dstLayout, blit, vk::Filter::eLinear);
+        upload.blitImage(texture.image.get(), srcLayout, texture.image.get(), dstLayout, blit, vk::Filter::eLinear);
         mipEnd = nextEnd;
     }
 
@@ -888,7 +924,7 @@ void Rasterizer::createTexture()
                                                           .newLayout = sampledLayout,
                                                           .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
                                                           .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
-                                                          .image = textureImage.get(),
+                                                          .image = texture.image.get(),
                                                           .subresourceRange = range });
                             } };
     if (mipLevels > 1)
@@ -899,35 +935,47 @@ void Rasterizer::createTexture()
     finishUpload(upload);
     staging = {};
 
-    textureView = device.createImageView({ .image = textureImage.get(), .viewType = vk::ImageViewType::e2D, .format = format, .subresourceRange = colorRange });
-    const auto filter{ (features & linearFilter) ? vk::Filter::eLinear : vk::Filter::eNearest };
-    textureSampler = device.createSampler({ .magFilter = filter,
-                                            .minFilter = filter,
-                                            .mipmapMode = mipLevels > 1 ? vk::SamplerMipmapMode::eLinear
-                                                                        : vk::SamplerMipmapMode::eNearest,
-                                            .addressModeU = vk::SamplerAddressMode::eRepeat,
-                                            .addressModeV = vk::SamplerAddressMode::eRepeat,
-                                            .maxLod = static_cast<float>(mipLevels - 1) });
+    texture.view = device.createImageView({ .image = texture.image.get(), .viewType = vk::ImageViewType::e2D, .format = format, .subresourceRange = colorRange });
+    const auto filter{ [&](TextureFilter requested)
+                       {
+                           return requested == TextureFilter::Linear && (features & linearFilter)
+                                      ? vk::Filter::eLinear
+                                      : vk::Filter::eNearest;
+                       } };
+    const auto addressMode{ [](TextureWrap wrap)
+                            {
+                                switch (wrap)
+                                {
+                                case TextureWrap::MirroredRepeat:
+                                    return vk::SamplerAddressMode::eMirroredRepeat;
+                                case TextureWrap::ClampToEdge:
+                                    return vk::SamplerAddressMode::eClampToEdge;
+                                default:
+                                    return vk::SamplerAddressMode::eRepeat;
+                                }
+                            } };
+    texture.sampler = device.createSampler({ .magFilter = filter(source.magFilter),
+                                             .minFilter = filter(source.minFilter),
+                                             .mipmapMode = source.mipFilter == TextureFilter::Linear
+                                                               ? vk::SamplerMipmapMode::eLinear
+                                                               : vk::SamplerMipmapMode::eNearest,
+                                             .addressModeU = addressMode(source.wrapU),
+                                             .addressModeV = addressMode(source.wrapV),
+                                             .maxLod = static_cast<float>(mipLevels - 1) });
 
-    constexpr vk::DescriptorPoolSize poolSize{
-        .type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = 1
-    };
-    textureDescriptorPool = device.createDescriptorPool({ .flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
-                                                          .maxSets = 1,
-                                                          .poolSizeCount = 1,
-                                                          .pPoolSizes = &poolSize });
     auto sets{ device.allocateDescriptorSets({ .descriptorPool = *textureDescriptorPool, .descriptorSetCount = 1, .pSetLayouts = &*textureDescriptorLayout }) };
-    textureDescriptor = std::move(sets.front());
+    texture.descriptor = std::move(sets.front());
     const vk::DescriptorImageInfo imageInfo{
-        .sampler = *textureSampler, .imageView = *textureView, .imageLayout = sampledLayout
+        .sampler = *texture.sampler, .imageView = *texture.view, .imageLayout = sampledLayout
     };
     device.updateDescriptorSets(vk::WriteDescriptorSet{
-                                    .dstSet = *textureDescriptor,
+                                    .dstSet = *texture.descriptor,
                                     .dstBinding = 0,
                                     .descriptorCount = 1,
                                     .descriptorType = vk::DescriptorType::eCombinedImageSampler,
                                     .pImageInfo = &imageInfo },
                                 {});
+    return texture;
 }
 
 void Rasterizer::createFrameResources()
@@ -1129,7 +1177,6 @@ void Rasterizer::recordCommandBuffer(const FrameResources& frame, std::uint32_t 
     };
     commandBuffer.beginRendering(renderingInfo);
     const bool wireframe{ renderMode == RenderMode::Wireframe };
-    commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, wireframe ? *wireframePipeline : *graphicsPipeline);
     const vk::Viewport viewport{
         .width = static_cast<float>(swapchainExtent.width),
         .height = static_cast<float>(swapchainExtent.height),
@@ -1143,21 +1190,34 @@ void Rasterizer::recordCommandBuffer(const FrameResources& frame, std::uint32_t 
     commandBuffer.bindVertexBuffers(0, vertexBuffer.get(), vertexOffset);
     commandBuffer.bindIndexBuffer(indexBuffer.get(), 0, vk::IndexType::eUint32);
     commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 0, *frame.cameraDescriptor, {});
-    if (!wireframe)
+    if (wireframe)
     {
-        commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 1, *textureDescriptor, {});
+        commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *wireframePipeline);
+        for (const auto& draw : draws)
+        {
+            recordDraw(commandBuffer, draw, true);
+        }
     }
-    for (const auto& draw : draws)
+    else
     {
-        const auto& range{ draw.range };
-        const auto frontFace{ wireframe ? std::nullopt : draw.frontFace };
-        commandBuffer.setCullMode(frontFace ? vk::CullModeFlagBits::eBack : vk::CullModeFlagBits::eNone);
-        commandBuffer.setFrontFace(frontFace == FaceWinding::Clockwise ? vk::FrontFace::eClockwise
-                                                                       : vk::FrontFace::eCounterClockwise);
-        commandBuffer.pushConstants(*pipelineLayout, vk::ShaderStageFlagBits::eVertex, 0,
-                                    sizeof(range.world), &range.world);
-        commandBuffer.drawIndexed(wireframe ? range.wireIndexCount : range.indexCount, 1,
-                                  wireframe ? range.firstWireIndex : range.firstIndex, 0, 0);
+        commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *graphicsPipeline);
+        for (std::size_t i{}; i < draws.size(); ++i)
+        {
+            if (!drawOrderInfo[i].blended)
+            {
+                recordDraw(commandBuffer, draws[i], false);
+            }
+        }
+        const auto aspect{ static_cast<float>(swapchainExtent.width) / static_cast<float>(swapchainExtent.height) };
+        const auto blended{ sortBlendedDraws(draws, drawOrderInfo, camera.viewProjection(aspect)) };
+        if (!blended.empty())
+        {
+            commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *blendPipeline);
+            for (const auto index : blended)
+            {
+                recordDraw(commandBuffer, draws[index], false);
+            }
+        }
     }
     commandBuffer.endRendering();
 
@@ -1171,6 +1231,33 @@ void Rasterizer::recordCommandBuffer(const FrameResources& frame, std::uint32_t 
                                        .image = image,
                                        .subresourceRange = colorRange });
     commandBuffer.end();
+}
+
+void Rasterizer::recordDraw(const vk::raii::CommandBuffer& commandBuffer, const MeshDraw& draw, bool wireframe) const
+{
+    const auto& range{ draw.range };
+    const auto frontFace{ wireframe ? std::nullopt : draw.frontFace };
+    commandBuffer.setCullMode(frontFace ? vk::CullModeFlagBits::eBack : vk::CullModeFlagBits::eNone);
+    commandBuffer.setFrontFace(frontFace == FaceWinding::Clockwise ? vk::FrontFace::eClockwise
+                                                                   : vk::FrontFace::eCounterClockwise);
+    const auto& material{ materials[draw.materialIndex] };
+    const bool hasTexture{ material.baseColorTexture >= 0 && draw.hasTexcoords };
+    const auto slot{ hasTexture ? static_cast<std::size_t>(material.baseColorTexture) + 1 : 0 };
+    if (!wireframe)
+    {
+        commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 1,
+                                         *textures[slot].descriptor, {});
+    }
+    const DrawPushConstants constants{ .world = range.world,
+                                       .baseColorFactor = material.baseColorFactor,
+                                       .uvTransform = material.uvTransform,
+                                       .alphaCutoff = material.alphaCutoff,
+                                       .alphaMode = static_cast<std::uint32_t>(material.alphaMode),
+                                       .hasTexture = static_cast<std::uint32_t>(hasTexture) };
+    commandBuffer.pushConstants(*pipelineLayout, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment,
+                                0, sizeof(constants), &constants);
+    commandBuffer.drawIndexed(wireframe ? range.wireIndexCount : range.indexCount, 1,
+                              wireframe ? range.firstWireIndex : range.firstIndex, 0, 0);
 }
 
 void Rasterizer::transitionImage(const vk::raii::CommandBuffer& commandBuffer, const vk::ImageMemoryBarrier2& barrier)

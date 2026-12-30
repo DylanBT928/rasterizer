@@ -1,15 +1,15 @@
 #pragma once
 
-#include "scene.hpp"
+#include "mesh.hpp"
 
 #include <cstdint>
-#include <optional>
 #include <vector>
 
 struct ObjModel
 {
-    DrawRange range;
-    std::optional<FaceWinding> frontFace;
+    std::vector<MeshDraw> draws;
+    std::vector<Material> materials;
+    std::vector<TextureData> textures;
 };
 
 ObjModel appendObj(const char* path, std::vector<Vertex>& vertices, std::vector<std::uint32_t>& indices,

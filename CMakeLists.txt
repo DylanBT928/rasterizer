@@ -17,7 +17,9 @@ set(PROJECT_DIR "${CMAKE_BINARY_DIR}/${PROJECT_NAME}")
 
 add_executable(${PROJECT_NAME}
     src/camera.cpp
+    src/draw_order.cpp
     src/main.cpp
+    src/material.cpp
     src/gpu_memory.cpp
     src/glfw_guard.cpp
     src/gltf_loader.cpp
@@ -83,7 +85,3 @@ add_custom_command(
 add_custom_target(rasterizer_shaders DEPENDS "${SHADER_BINARY}")
 add_dependencies(${PROJECT_NAME} rasterizer_shaders)
 target_compile_definitions(${PROJECT_NAME} PRIVATE "RASTERIZER_SHADER_PATH=\"${SHADER_BINARY}\"")
-
-set(CUBE_TEXTURE "${PROJECT_DIR}/textures/kitty.jpg")
-configure_file(assets/textures/kitty.jpg "${CUBE_TEXTURE}" COPYONLY)
-target_compile_definitions(${PROJECT_NAME} PRIVATE "RASTERIZER_TEXTURE_PATH=\"${CUBE_TEXTURE}\"")

@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 MeshData loadMesh(const char* path)
 {
@@ -14,17 +15,17 @@ MeshData loadMesh(const char* path)
     const auto extension{ std::filesystem::path(path).extension() };
     if (extension == ".obj")
     {
-        const auto model{ appendObj(path, mesh.vertices, mesh.indices, mesh.wireframeIndices) };
-        mesh.draws.push_back({ model.range, model.frontFace });
+        auto model{ appendObj(path, mesh.vertices, mesh.indices, mesh.wireframeIndices) };
+        mesh.draws = std::move(model.draws);
+        mesh.materials = std::move(model.materials);
+        mesh.textures = std::move(model.textures);
     }
     else
     {
-        const auto scene{ appendGltf(path, extension == ".glb", mesh.vertices, mesh.indices, mesh.wireframeIndices) };
-        mesh.draws.reserve(scene.draws.size());
-        for (const auto& range : scene.draws)
-        {
-            mesh.draws.push_back({ range, std::nullopt });
-        }
+        auto scene{ appendGltf(path, extension == ".glb", mesh.vertices, mesh.indices, mesh.wireframeIndices) };
+        mesh.draws = std::move(scene.draws);
+        mesh.materials = std::move(scene.materials);
+        mesh.textures = std::move(scene.textures);
         mesh.bounds = SceneBounds{ scene.lower, scene.upper };
     }
 

@@ -7,6 +7,7 @@
 
 #include <glm/common.hpp>
 #include <glm/ext/matrix_transform.hpp>
+#include <glm/gtc/matrix_inverse.hpp>
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
@@ -20,6 +21,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 template <typename T>
 static const T& gltfEntry(const std::vector<T>& entries, int index, const char* kind)
@@ -125,15 +127,77 @@ static glm::dmat4 gltfNodeMatrix(const tinygltf::Node& node)
     return result;
 }
 
+static TextureWrap gltfWrap(int wrap)
+{
+    switch (wrap)
+    {
+    case TINYGLTF_TEXTURE_WRAP_REPEAT:
+        return TextureWrap::Repeat;
+    case TINYGLTF_TEXTURE_WRAP_MIRRORED_REPEAT:
+        return TextureWrap::MirroredRepeat;
+    case TINYGLTF_TEXTURE_WRAP_CLAMP_TO_EDGE:
+        return TextureWrap::ClampToEdge;
+    default:
+        throw std::runtime_error("unsupported glTF texture wrap mode");
+    }
+}
+
+static void applyGltfSampler(TextureData& texture, const tinygltf::Sampler& sampler)
+{
+    texture.wrapU = gltfWrap(sampler.wrapS);
+    texture.wrapV = gltfWrap(sampler.wrapT);
+    texture.magFilter = sampler.magFilter == TINYGLTF_TEXTURE_FILTER_NEAREST ? TextureFilter::Nearest
+                                                                             : TextureFilter::Linear;
+    switch (sampler.minFilter)
+    {
+    case TINYGLTF_TEXTURE_FILTER_NEAREST:
+    case TINYGLTF_TEXTURE_FILTER_LINEAR:
+        texture.mipmapped = false;
+        texture.minFilter = sampler.minFilter == TINYGLTF_TEXTURE_FILTER_NEAREST ? TextureFilter::Nearest
+                                                                                 : TextureFilter::Linear;
+        break;
+    case TINYGLTF_TEXTURE_FILTER_NEAREST_MIPMAP_NEAREST:
+    case TINYGLTF_TEXTURE_FILTER_NEAREST_MIPMAP_LINEAR:
+        texture.minFilter = TextureFilter::Nearest;
+        texture.mipFilter = sampler.minFilter == TINYGLTF_TEXTURE_FILTER_NEAREST_MIPMAP_NEAREST
+                                ? TextureFilter::Nearest
+                                : TextureFilter::Linear;
+        break;
+    case -1:
+    case TINYGLTF_TEXTURE_FILTER_LINEAR_MIPMAP_NEAREST:
+    case TINYGLTF_TEXTURE_FILTER_LINEAR_MIPMAP_LINEAR:
+        texture.minFilter = TextureFilter::Linear;
+        texture.mipFilter = sampler.minFilter == TINYGLTF_TEXTURE_FILTER_LINEAR_MIPMAP_NEAREST
+                                ? TextureFilter::Nearest
+                                : TextureFilter::Linear;
+        break;
+    default:
+        throw std::runtime_error("unsupported glTF minification filter");
+    }
+
+    if (sampler.magFilter != -1 && sampler.magFilter != TINYGLTF_TEXTURE_FILTER_NEAREST &&
+        sampler.magFilter != TINYGLTF_TEXTURE_FILTER_LINEAR)
+    {
+        throw std::runtime_error("unsupported glTF magnification filter");
+    }
+}
+
 GltfScene appendGltf(const char* path, bool binary, std::vector<Vertex>& vertices,
                      std::vector<std::uint32_t>& indices, std::vector<std::uint32_t>& wireframeIndices)
 {
+    // keep encoded image bytes and only decode referenced base-color images
     tinygltf::TinyGLTF loader{};
-    // material images are not used by the static geometry path
-    loader.SetImageLoader([](tinygltf::Image*, int, std::string*, std::string*, int, int,
-                             const unsigned char*, int, void*)
-                          { return true; },
+    loader.SetImageLoader([](tinygltf::Image* image, int, std::string*, std::string*, int, int,
+                             const unsigned char* bytes, int size, void*)
+                          {
+                              if (size > 0)
+                              {
+                                  image->image.assign(bytes, bytes + size);
+                                  image->as_is = true;
+                              }
+                              return true; },
                           nullptr);
+
     tinygltf::Model model{};
     std::string warning{}, error{};
     const bool loaded{ binary ? loader.LoadBinaryFromFile(&model, &error, &warning, path)
@@ -154,13 +218,85 @@ GltfScene appendGltf(const char* path, bool binary, std::vector<Vertex>& vertice
     constexpr auto limit{ std::numeric_limits<std::uint32_t>::max() };
     const glm::vec3 emptyLower{ std::numeric_limits<float>::max() };
     const glm::vec3 emptyUpper{ std::numeric_limits<float>::lowest() };
-    GltfScene scene{ {}, emptyLower, emptyUpper };
-    struct MeshGeometry
+
+    GltfScene scene{};
+    scene.lower = emptyLower;
+    scene.upper = emptyUpper;
+    scene.materials.emplace_back();
+
+    std::vector<int> textureSlots(model.textures.size(), -1);
+    for (const auto& source : model.materials)
     {
-        std::vector<DrawRange> ranges;
-        glm::vec3 lower;
-        glm::vec3 upper;
-    };
+        Material material{};
+        material.name = source.name;
+        const auto& pbr{ source.pbrMetallicRoughness };
+        if (pbr.baseColorFactor.size() != 4 || std::ranges::any_of(pbr.baseColorFactor, [](double value)
+                                                                   { return !std::isfinite(value); }))
+        {
+            throw std::runtime_error("invalid glTF base color factor");
+        }
+
+        material.baseColorFactor = glm::vec4{ pbr.baseColorFactor[0], pbr.baseColorFactor[1],
+                                              pbr.baseColorFactor[2], pbr.baseColorFactor[3] };
+        material.metallicFactor = static_cast<float>(pbr.metallicFactor);
+        material.roughnessFactor = static_cast<float>(pbr.roughnessFactor);
+
+        if (source.emissiveFactor.size() != 3)
+        {
+            throw std::runtime_error("invalid glTF emissive factor");
+        }
+
+        material.emissiveFactor = glm::vec3{ source.emissiveFactor[0], source.emissiveFactor[1],
+                                             source.emissiveFactor[2] };
+        material.metallicRoughnessTexture = pbr.metallicRoughnessTexture.index;
+        material.normalTexture = source.normalTexture.index;
+        material.occlusionTexture = source.occlusionTexture.index;
+        material.emissiveTexture = source.emissiveTexture.index;
+        material.normalScale = static_cast<float>(source.normalTexture.scale);
+        material.occlusionStrength = static_cast<float>(source.occlusionTexture.strength);
+        material.alphaCutoff = static_cast<float>(source.alphaCutoff);
+        material.doubleSided = source.doubleSided;
+
+        if (source.alphaMode == "MASK")
+        {
+            material.alphaMode = AlphaMode::Mask;
+        }
+        else if (source.alphaMode == "BLEND")
+        {
+            material.alphaMode = AlphaMode::Blend;
+        }
+        else if (source.alphaMode != "OPAQUE")
+        {
+            throw std::runtime_error("unsupported glTF alpha mode: " + source.alphaMode);
+        }
+
+        if (pbr.baseColorTexture.index != -1)
+        {
+            const auto& reference{ gltfEntry(model.textures, pbr.baseColorTexture.index, "texture") };
+            auto& slot{ textureSlots[pbr.baseColorTexture.index] };
+            if (slot == -1)
+            {
+                const auto& image{ gltfEntry(model.images, reference.source, "image") };
+                if (image.image.empty())
+                {
+                    throw std::runtime_error("glTF base-color image is missing: " + image.uri);
+                }
+                const auto label{ image.uri.empty() ? image.name : image.uri };
+                auto texture{ decodeTexture(image.image, label) };
+                if (reference.sampler != -1)
+                {
+                    applyGltfSampler(texture, gltfEntry(model.samplers, reference.sampler, "sampler"));
+                }
+                slot = static_cast<int>(scene.textures.size());
+                scene.textures.push_back(std::move(texture));
+            }
+
+            material.baseColorTexture = slot;
+        }
+
+        scene.materials.push_back(std::move(material));
+    }
+
     std::vector<std::optional<MeshGeometry>> meshes(model.meshes.size());
     const auto appendPrimitive = [&](const tinygltf::Primitive& primitive, MeshGeometry& geometry)
     {
@@ -193,16 +329,35 @@ GltfScene appendGltf(const char* path, bool binary, std::vector<Vertex>& vertice
                 throw std::runtime_error("invalid glTF COLOR_0 accessor");
             }
         }
-        glm::vec3 baseColor{ 1.0f };
-        if (primitive.material != -1)
+        const auto materialIndex{ primitive.material == -1 ? 0 : primitive.material + 1 };
+        if (materialIndex < 0 || static_cast<std::size_t>(materialIndex) >= scene.materials.size())
         {
-            const auto& factor{ gltfEntry(model.materials, primitive.material, "material")
-                                    .pbrMetallicRoughness.baseColorFactor };
-            if (factor.size() != 4)
+            throw std::runtime_error("invalid glTF primitive material index");
+        }
+        std::optional<GltfAccessor> texcoords{};
+        if (scene.materials[materialIndex].baseColorTexture != -1)
+        {
+            const auto& baseColorTexture{ model.materials[primitive.material].pbrMetallicRoughness.baseColorTexture };
+            if (baseColorTexture.texCoord < 0)
             {
-                throw std::runtime_error("invalid glTF base color factor");
+                throw std::runtime_error("unsupported glTF base-color texture coordinate set");
             }
-            baseColor = glm::vec3{ factor[0], factor[1], factor[2] };
+            const auto attribute{ std::format("TEXCOORD_{}", baseColorTexture.texCoord) };
+            const auto entry{ primitive.attributes.find(attribute) };
+            if (entry == primitive.attributes.end())
+            {
+                throw std::runtime_error("glTF base-color texture has no " + attribute + " attribute");
+            }
+            const auto& accessor{ texcoords.emplace(model, entry->second).description };
+            const bool normalizedInteger{ accessor.normalized &&
+                                          (accessor.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE ||
+                                           accessor.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT) };
+            if (accessor.type != TINYGLTF_TYPE_VEC2 ||
+                (accessor.componentType != TINYGLTF_COMPONENT_TYPE_FLOAT && !normalizedInteger) ||
+                accessor.count != count)
+            {
+                throw std::runtime_error("invalid glTF base-color texture coordinates");
+            }
         }
 
         const auto vertexBase{ static_cast<std::uint32_t>(vertices.size()) };
@@ -215,9 +370,13 @@ GltfScene appendGltf(const char* path, bool binary, std::vector<Vertex>& vertice
             {
                 throw std::runtime_error("non-finite glTF vertex position");
             }
-            const auto color{ colors ? baseColor * glm::vec3{ colors->color(i, 0), colors->color(i, 1), colors->color(i, 2) }
-                                     : baseColor };
-            vertices.push_back({ position, color, glm::vec2{ 0.0f }, 0 });
+            const glm::vec4 color{ colors ? glm::vec4{ colors->color(i, 0), colors->color(i, 1),
+                                                       colors->color(i, 2),
+                                                       colors->description.type == TINYGLTF_TYPE_VEC4 ? colors->color(i, 3) : 1.0f }
+                                          : glm::vec4{ 1.0f } };
+            const glm::vec2 uv{ texcoords ? glm::vec2{ texcoords->color(i, 0), texcoords->color(i, 1) }
+                                          : glm::vec2{ 0.0f } };
+            vertices.push_back({ position, color, uv });
         }
 
         const auto primitiveStart{ indices.size() };
@@ -268,17 +427,14 @@ GltfScene appendGltf(const char* path, bool binary, std::vector<Vertex>& vertice
                 }
             }
         }
-        geometry.ranges.push_back({ static_cast<std::uint32_t>(primitiveStart),
-                                    static_cast<std::uint32_t>(indexCount),
-                                    static_cast<std::uint32_t>(firstWireIndex),
-                                    static_cast<std::uint32_t>(wireframeIndices.size() - firstWireIndex) });
+        geometry.ranges.push_back({ .range = { static_cast<std::uint32_t>(primitiveStart),
+                                               static_cast<std::uint32_t>(indexCount),
+                                               static_cast<std::uint32_t>(firstWireIndex),
+                                               static_cast<std::uint32_t>(wireframeIndices.size() - firstWireIndex) },
+                                    .materialIndex = static_cast<std::uint32_t>(materialIndex),
+                                    .hasTexcoords = texcoords.has_value() });
     };
 
-    struct NodeInstance
-    {
-        int index;
-        glm::dmat4 parent;
-    };
     std::vector<NodeInstance> pending{};
     if (!model.scenes.empty())
     {
@@ -307,6 +463,7 @@ GltfScene appendGltf(const char* path, bool binary, std::vector<Vertex>& vertice
             }
         }
     }
+
     std::vector<bool> seen(model.nodes.size());
     while (!pending.empty())
     {
@@ -334,6 +491,7 @@ GltfScene appendGltf(const char* path, bool binary, std::vector<Vertex>& vertice
             if (!geometry->ranges.empty())
             {
                 const glm::mat4 world{ transform };
+
                 for (int column{}; column < 4; ++column)
                 {
                     for (int row{}; row < 4; ++row)
@@ -344,11 +502,19 @@ GltfScene appendGltf(const char* path, bool binary, std::vector<Vertex>& vertice
                         }
                     }
                 }
-                for (auto range : geometry->ranges)
+
+                for (auto draw : geometry->ranges)
                 {
-                    range.world = world;
-                    scene.draws.push_back(range);
+                    draw.range.world = world;
+                    if (!scene.materials[draw.materialIndex].doubleSided)
+                    {
+                        draw.frontFace = glm::determinant(glm::mat3(world)) < 0.0f
+                                             ? FaceWinding::Clockwise
+                                             : FaceWinding::CounterClockwise;
+                    }
+                    scene.draws.push_back(draw);
                 }
+
                 // transform mesh bounds for each instance without copying its vertices
                 for (unsigned corner{}; corner < 8; ++corner)
                 {
@@ -365,14 +531,17 @@ GltfScene appendGltf(const char* path, bool binary, std::vector<Vertex>& vertice
                 }
             }
         }
+
         for (const auto child : node.children)
         {
             pending.push_back({ child, transform });
         }
     }
+
     if (scene.draws.empty())
     {
         throw std::runtime_error(std::format("glTF '{}' has no drawable triangles", path));
     }
+
     return scene;
 }

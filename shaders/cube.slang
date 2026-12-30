@@ -5,6 +5,11 @@ import camera;
 struct Draw
 {
     column_major float4x4 world;
+    float4 baseColorFactor;
+    float4 uvTransform;
+    float alphaCutoff;
+    uint alphaMode;
+    uint hasTexture;
 };
 
 [[vk::push_constant]] ConstantBuffer<Draw> draw;
@@ -12,18 +17,16 @@ struct Draw
 struct VertexInput
 {
     [[vk::location(0)]] float3 position : POSITION;
-    [[vk::location(1)]] float3 color : COLOR0;
+    [[vk::location(1)]] float4 color : COLOR0;
     [[vk::location(2)]] float2 uv : TEXCOORD0;
-    [[vk::location(3)]] uint textured : TEXCOORD1;
 };
 
 struct VertexOutput
 {
     float4 position : SV_Position;
-    nointerpolation float3 color : COLOR0;
+    float4 color : COLOR0;
     float3 worldPosition : TEXCOORD0;
     float2 uv : TEXCOORD1;
-    nointerpolation uint textured : TEXCOORD2;
 };
 
 [shader("vertex")]
@@ -35,7 +38,6 @@ VertexOutput vertMain(VertexInput input)
     output.color = input.color;
     output.worldPosition = worldPosition.xyz;
     output.uv = input.uv;
-    output.textured = input.textured;
     return output;
 }
 
@@ -43,12 +45,21 @@ VertexOutput vertMain(VertexInput input)
 float4 fragMain(VertexOutput input) : SV_Target0
 {
     float3 normal = cross(ddy(input.worldPosition), ddx(input.worldPosition));
-    // compute gradients before branching so mixed textured and untextured faces can select a mip
+    // compute gradients before the texture branch for stable mip selection
     float2 uvDx = ddx(input.uv);
     float2 uvDy = ddy(input.uv);
-    if (input.textured != 0)
+    float4 baseColor = draw.baseColorFactor * input.color;
+    if (draw.hasTexture != 0)
     {
-        return colorTexture.SampleGrad(input.uv, uvDx, uvDy);
+        baseColor *= colorTexture.SampleGrad(input.uv * draw.uvTransform.xy + draw.uvTransform.zw, uvDx * draw.uvTransform.xy, uvDy * draw.uvTransform.xy);
+    }
+    if (draw.alphaMode == 1 && baseColor.a < draw.alphaCutoff)
+    {
+        discard;
+    }
+    if (draw.alphaMode != 2)
+    {
+        baseColor.a = 1.0;
     }
     float normalLengthSquared = dot(normal, normal);
     float diffuse = 0.0;
@@ -59,7 +70,11 @@ float4 fragMain(VertexOutput input) : SV_Target0
         diffuse = max(dot(normal, lightDirection), 0.0);
     }
 
-    return float4(input.color * (0.3 + 0.7 * diffuse), 1.0);
+    if (draw.hasTexture == 0)
+    {
+        baseColor.rgb *= 0.3 + 0.7 * diffuse;
+    }
+    return baseColor;
 }
 
 [shader("vertex")]
