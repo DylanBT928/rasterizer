@@ -7,7 +7,7 @@
 <p align="center">
 
 <img src="assets/progress/08%29%20cornell%20box.png" width="47%" alt="cornell box" />
-<img src="assets/progress/10%29%20bistro.png" width="52%" alt="bistro" />
+<img src="assets/progress/13%29%20bistro%20with%20occlusion.png" width="52%" alt="bistro" />
 
 </p>
 
@@ -86,6 +86,18 @@ Debug builds require `VK_LAYER_KHRONOS_validation` and print Vulkan warnings and
 10. bistro
 
 ![bistro](assets/progress/10%29%20bistro.png)
+
+11. bistro with textures
+
+![bistro with textures](assets/progress/11%29%20bistro%20with%20textures.png)
+
+12. bistro with incorrect occlusion
+
+![bistro with incorrect occlusion](assets/progress/12%29%20bistro%20with%20incorrect%20occlusion.png)
+
+13. bistro with occlusion
+
+![bistro with occlusion](assets/progress/13%29%20bistro%20with%20occlusion.png)
 
 </details>
 
