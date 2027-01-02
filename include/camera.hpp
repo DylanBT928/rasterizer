@@ -11,6 +11,7 @@ class Camera
     void update(const Window& window, float deltaSeconds);
     void frameBounds(const glm::vec3& lower, const glm::vec3& upper);
     [[nodiscard]] glm::mat4 viewProjection(float aspect) const;
+    [[nodiscard]] glm::vec3 worldPosition() const;
 
   private:
     static constexpr float cameraSize{ 1.0f };

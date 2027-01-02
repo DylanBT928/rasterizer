@@ -91,17 +91,7 @@ void Rasterizer::run()
                 const auto elapsed{ std::chrono::duration<float>(now - previousTime).count() };
                 previousTime = now;
                 camera.update(window, std::min(elapsed, 0.05f));
-                ImGui_ImplVulkan_NewFrame();
-                ImGui_ImplGlfw_NewFrame();
-                ImGui::NewFrame();
-                ImGui::SetNextWindowPos({ 10.0f, 10.0f }, ImGuiCond_Always);
-                constexpr auto overlayFlags{ ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                                             ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav };
-                ImGui::Begin("fps", nullptr, overlayFlags);
-                ImGui::Text("%.1f fps", fps);
-                ImGui::End();
-                ImGui::Render();
+                renderImGui();
                 if (drawFrame())
                 {
                     ++framesPresented;
@@ -885,6 +875,33 @@ void Rasterizer::initImGui()
     }
 
     imguiInitialized = true;
+}
+
+void Rasterizer::renderImGui()
+{
+    ImGui_ImplVulkan_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos({ 10.0f, 10.0f }, ImGuiCond_Always);
+    constexpr auto overlayFlags{ ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                 ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav };
+
+    ImGui::Begin("fps", nullptr, overlayFlags);
+
+    // show fps
+    ImGui::Text("%.1f fps", fps);
+
+    ImGui::NewLine();
+
+    // show camera world position
+    const auto position{ camera.worldPosition() };
+    ImGui::Text("x: %.2f", position.x);
+    ImGui::Text("y: %.2f", position.y);
+    ImGui::Text("z: %.2f", position.z);
+    ImGui::End();
+
+    ImGui::Render();
 }
 
 void Rasterizer::createTextures(std::vector<TextureData>& sources)

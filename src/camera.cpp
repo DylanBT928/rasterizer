@@ -72,3 +72,8 @@ glm::mat4 Camera::viewProjection(float aspect) const
 
     return projection * view;
 }
+
+glm::vec3 Camera::worldPosition() const
+{
+    return position;
+}

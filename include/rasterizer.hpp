@@ -101,6 +101,7 @@ class Rasterizer
     void createPresentSemaphores();
     void initImGui();
     void initImGuiVulkan();
+    void renderImGui();
     void updateCameraUniform(const Buffer& uniform) const;
     bool drawFrame();
     void recordCommandBuffer(const FrameResources& frame, std::uint32_t imageIndex) const;
