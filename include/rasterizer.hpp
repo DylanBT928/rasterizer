@@ -18,6 +18,7 @@ class Rasterizer
 {
   public:
     explicit Rasterizer(const char* assetPath);
+    ~Rasterizer();
 
     Rasterizer(const Rasterizer&) = delete;
     Rasterizer(Rasterizer&&) = delete;
@@ -98,6 +99,8 @@ class Rasterizer
     void createFrameResources();
     void createCameraDescriptors();
     void createPresentSemaphores();
+    void initImGui();
+    void initImGuiVulkan();
     void updateCameraUniform(const Buffer& uniform) const;
     bool drawFrame();
     void recordCommandBuffer(const FrameResources& frame, std::uint32_t imageIndex) const;
@@ -150,6 +153,9 @@ class Rasterizer
     vk::raii::Pipeline wireframePipeline{ nullptr };
     RenderMode renderMode{ RenderMode::Default };
     bool framerateUnlocked{};
+    bool imguiInitialized{};
+    float fps{};
+    VkFormat imguiColorFormat{ VK_FORMAT_UNDEFINED };
 
     Buffer vertexBuffer{};
     Buffer indexBuffer{};

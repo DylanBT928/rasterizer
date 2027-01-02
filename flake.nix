@@ -10,6 +10,10 @@
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
+      imgui = pkgs.imgui.override {
+        IMGUI_BUILD_VULKAN_BINDING = true;
+        IMGUI_BUILD_OPENGL3_BINDING = false;
+      };
     in
     {
       devShells.${system}.default = pkgs.mkShell {
@@ -22,6 +26,7 @@
           vulkan-memory-allocator
           vulkan-validation-layers
           glfw
+          imgui
           glm
           tinyobjloader
           tinygltf_2

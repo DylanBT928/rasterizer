@@ -7,6 +7,7 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 find_package(Vulkan REQUIRED)
 find_package(VulkanMemoryAllocator CONFIG REQUIRED)
 find_package(glfw3 REQUIRED)
+find_package(imgui CONFIG REQUIRED)
 find_package(glm REQUIRED)
 find_package(tinyobjloader REQUIRED)
 find_program(SLANGC_EXECUTABLE slangc REQUIRED)
@@ -55,6 +56,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     Vulkan::Vulkan
     GPUOpen::VulkanMemoryAllocator
     glfw
+    imgui::imgui
     glm::glm
     tinyobjloader::tinyobjloader
 )

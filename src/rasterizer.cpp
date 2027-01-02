@@ -1,6 +1,9 @@
 #include "rasterizer.hpp"
 
 #include <GLFW/glfw3.h>
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_vulkan.h>
 #include <stb_image.h>
 
 #include <algorithm>
@@ -42,6 +45,17 @@ Rasterizer::Rasterizer(const char* assetPath)
     initVulkan(assetPath);
 }
 
+Rasterizer::~Rasterizer()
+{
+    if (imguiInitialized)
+    {
+        device.waitIdle();
+        ImGui_ImplVulkan_Shutdown();
+        ImGui_ImplGlfw_Shutdown();
+        ImGui::DestroyContext();
+    }
+}
+
 void Rasterizer::run()
 {
     constexpr auto frameInterval{ std::chrono::duration_cast<std::chrono::steady_clock::duration>(
@@ -57,6 +71,14 @@ void Rasterizer::run()
             window.pollEvents();
             if (window.shouldClose() == false)
             {
+                const auto now{ std::chrono::steady_clock::now() };
+                const auto sampleSeconds{ std::chrono::duration<double>(now - fpsSampleStart).count() };
+                if (sampleSeconds >= 1.0)
+                {
+                    fps = static_cast<float>(static_cast<double>(framesPresented) / sampleSeconds);
+                    fpsSampleStart = now;
+                    framesPresented = 0;
+                }
                 if (window.consumeRenderModeToggle())
                 {
                     renderMode = renderMode == RenderMode::Default ? RenderMode::Wireframe : RenderMode::Default;
@@ -66,10 +88,20 @@ void Rasterizer::run()
                     framerateUnlocked = !framerateUnlocked;
                     recreateSwapchain();
                 }
-                const auto now{ std::chrono::steady_clock::now() };
                 const auto elapsed{ std::chrono::duration<float>(now - previousTime).count() };
                 previousTime = now;
                 camera.update(window, std::min(elapsed, 0.05f));
+                ImGui_ImplVulkan_NewFrame();
+                ImGui_ImplGlfw_NewFrame();
+                ImGui::NewFrame();
+                ImGui::SetNextWindowPos({ 10.0f, 10.0f }, ImGuiCond_Always);
+                constexpr auto overlayFlags{ ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                             ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav };
+                ImGui::Begin("fps", nullptr, overlayFlags);
+                ImGui::Text("%.1f fps", fps);
+                ImGui::End();
+                ImGui::Render();
                 if (drawFrame())
                 {
                     ++framesPresented;
@@ -78,14 +110,6 @@ void Rasterizer::run()
                 if (!framerateUnlocked)
                 {
                     std::this_thread::sleep_until(frameStart + frameInterval);
-                }
-                const auto sampleEnd{ std::chrono::steady_clock::now() };
-                const auto sampleSeconds{ std::chrono::duration<double>(sampleEnd - fpsSampleStart).count() };
-                if (sampleSeconds >= 1.0)
-                {
-                    std::print("fps: {:.1f}\n", static_cast<double>(framesPresented) / sampleSeconds);
-                    fpsSampleStart = sampleEnd;
-                    framesPresented = 0;
                 }
             }
         }
@@ -118,6 +142,7 @@ void Rasterizer::initVulkan(const char* assetPath)
     createMeshBuffers(mesh);
     createTextures(mesh.textures);
     createCameraDescriptors();
+    initImGui();
 }
 
 void Rasterizer::createInstance()
@@ -799,6 +824,67 @@ void Rasterizer::recreateSwapchain()
     {
         createGraphicsPipelines();
     }
+    if (imguiInitialized)
+    {
+        ImGui_ImplVulkan_Shutdown();
+        initImGuiVulkan();
+    }
+}
+
+void Rasterizer::initImGuiVulkan()
+{
+    imguiColorFormat = static_cast<VkFormat>(swapchainImageFormat);
+
+    ImGui_ImplVulkan_InitInfo info{};
+    info.ApiVersion = VK_API_VERSION_1_4;
+    info.Instance = *instance;
+    info.PhysicalDevice = *physicalDevice;
+    info.Device = *device;
+    info.QueueFamily = graphicsQueueFamily;
+    info.Queue = *graphicsQueue;
+    info.DescriptorPoolSize = 16;
+    info.MinImageCount = 2;
+    info.ImageCount = static_cast<std::uint32_t>(swapchainImages.size());
+    info.UseDynamicRendering = true;
+    info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+
+    auto& rendering{ info.PipelineInfoMain.PipelineRenderingCreateInfo };
+    rendering.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+    rendering.colorAttachmentCount = 1;
+    rendering.pColorAttachmentFormats = &imguiColorFormat;
+    rendering.depthAttachmentFormat = static_cast<VkFormat>(depthFormat);
+
+    if (!ImGui_ImplVulkan_Init(&info))
+    {
+        throw std::runtime_error("failed to initialize ImGui Vulkan backend");
+    }
+}
+
+void Rasterizer::initImGui()
+{
+    IMGUI_CHECKVERSION();
+
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+
+    if (!ImGui_ImplGlfw_InitForVulkan(window.nativeHandle(), false))
+    {
+        ImGui::DestroyContext();
+        throw std::runtime_error("failed to initialize ImGui GLFW backend");
+    }
+
+    try
+    {
+        initImGuiVulkan();
+    }
+    catch (...)
+    {
+        ImGui_ImplGlfw_Shutdown();
+        ImGui::DestroyContext();
+        throw;
+    }
+
+    imguiInitialized = true;
 }
 
 void Rasterizer::createTextures(std::vector<TextureData>& sources)
@@ -1219,8 +1305,8 @@ void Rasterizer::recordCommandBuffer(const FrameResources& frame, std::uint32_t 
             }
         }
     }
+    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), *commandBuffer);
     commandBuffer.endRendering();
-
     transitionImage(commandBuffer, vk::ImageMemoryBarrier2{
                                        .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
                                        .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
